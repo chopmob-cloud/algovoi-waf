@@ -1,0 +1,23 @@
+algovoi-waf
+Copyright 2026 AlgoVoi
+
+This software was created and is maintained by AlgoVoi, and is offered as a
+gift to the Algorand and Voi communities under the Apache License, Version 2.0.
+
+You are free to use, modify, and redistribute it. If you redistribute this
+software or a derivative of it, this NOTICE and the attribution to AlgoVoi
+must be retained (Apache-2.0, Section 4).
+
+algovoi-waf is a semantic firewall for A2A JSON-RPC traffic. It gates a message
+before an agent acts on it and refuses fail-closed. It does not authenticate
+callers, settle payments or verify signatures: the caller identity it scores
+and the payment reference it binds are supplied by the deployment around it.
+
+Optional canonicalisation backend:
+
+  * algovoi-substrate, by AlgoVoi (Apache-2.0): JCS (RFC 8785) canonicalisation
+    for the content-addressed policy reference. It is an optional extra, not a
+    runtime dependency. When it is absent the package uses a standard-library
+    fallback that produces byte-identical canonical JSON for the profile
+    snapshot; tests/test_substrate_parity.py pins the two addresses together
+    wherever the real backend is installed.

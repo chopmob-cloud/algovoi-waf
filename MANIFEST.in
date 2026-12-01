@@ -1,0 +1,11 @@
+include README.md
+include LICENSE
+include NOTICE
+include pyproject.toml
+recursive-include tests *.py
+recursive-include conformance *.py *.json
+recursive-include .well-known *.json
+global-exclude __pycache__ *.py[cod]
+prune build
+prune dist
+prune .pytest_cache

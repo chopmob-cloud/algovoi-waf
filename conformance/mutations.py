@@ -1,0 +1,185 @@
+"""Mutation matrix: proves each guard against the INSTALLED package, not a source tree.
+
+Run it from the package root (the directory holding ``tests/``) with the package
+installed into the interpreter you invoke it with::
+
+    pip install algovoi-waf pytest
+    python conformance/mutations.py
+
+Each row disables one guard in the installed module, requires the covering test to
+fail, restores the original bytes exactly, and requires the test to pass again. A
+guard that no test kills is not a guard, so a SURVIVED row is a defect in the suite.
+
+The script refuses to run when ``algovoi_waf`` resolves outside site-packages: a
+source directory on the test path wins the import, every mutant then lands in a file
+the suite never loads, and the matrix reports 0 killed against a package that was
+never exercised.
+
+``SRC`` overrides the directory holding ``tests/`` and ``VENV_PY`` overrides the
+interpreter, for running inside a container against a specific virtualenv.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import pathlib
+import py_compile
+import subprocess
+import sys
+
+ROOT = pathlib.Path(os.environ.get("SRC", pathlib.Path(__file__).resolve().parents[1]))
+VENV_PY = os.environ.get("VENV_PY", sys.executable)
+
+
+def resolve_package() -> pathlib.Path:
+    """Locate the installed package, refusing any source copy that shadows it.
+
+    Kept out of module scope so importing this file to read ``MUTATIONS`` (the
+    packaging test counts them) never runs a subprocess or exits.
+    """
+    spec = importlib.util.find_spec("algovoi_waf")
+    if spec is None or not spec.origin:
+        print("REFUSING: algovoi_waf is not importable", file=sys.stderr)
+        raise SystemExit(2)
+    pkg = pathlib.Path(spec.origin).resolve().parent
+    probe = subprocess.run(
+        [VENV_PY, "-c", "import algovoi_waf; print(algovoi_waf.__file__)"],
+        cwd=str(ROOT), capture_output=True, text=True,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    resolved = (probe.stdout or "").strip()
+    if probe.returncode != 0 or not resolved.startswith(str(pkg)):
+        print(f"REFUSING: algovoi_waf imports from {resolved or probe.stderr.strip()}\n"
+              f"          expected under {pkg} — a source copy is shadowing the install",
+              file=sys.stderr)
+        raise SystemExit(2)
+    if "site-packages" not in str(pkg):
+        print(f"REFUSING: {pkg} is not an installed package", file=sys.stderr)
+        raise SystemExit(2)
+    return pkg
+
+
+MUTATIONS: list[tuple[str, str, str, str]] = [
+    ("attack.py",
+     "if _TRAVERSAL_SEQ.search(normalised) and _SENSITIVE_TARGET.search(normalised):",
+     "if False and _SENSITIVE_TARGET.search(normalised):",
+     "tests/test_attack_payloads.py::test_path_traversal"),
+    ("attack.py", "    jwt = _check_jwt(normalised)", "    jwt = None",
+     "tests/test_attack_payloads.py::test_authentication_bypass"),
+    ("attack.py", "    for _ in range(2):", "    for _ in range(1):",
+     "tests/test_attack_payloads.py::test_sql_injection"),
+    ("attack.py",
+     '                       r"|bash|sh|python[23]?|perl|chmod|rm|nc\\.exe)\\b(?!\\s*=)", re.I),',
+     '                       r"|bash|sh|python[23]?|perl|chmod|rm|nc\\.exe)\\b", re.I),',
+     "tests/test_attack_payloads.py::test_benign_controls"),
+    ("gate.py", "    if profile.block_attack_payloads:", "    if False:",
+     "tests/test_attack_payloads.py::test_gate_refuses_and_names_the_control"),
+    ("behaviour.py", "        if total >= policy.burst_threshold:",
+     "        if total >= policy.burst_threshold * 100:",
+     "tests/test_behaviour.py::test_burst_signal"),
+    ("behaviour.py", "            if ratio >= policy.reject_ratio:", "            if ratio > 1.0:",
+     "tests/test_behaviour.py::test_refusal_ratio_signal"),
+    ("behaviour.py", "        if len(distinct) >= policy.enumeration_threshold:", "        if False:",
+     "tests/test_behaviour.py::test_enumeration_signal"),
+    ("behaviour.py",
+     "            state.block_code = SCAN_DETECTED if strikes == 1 else ACTOR_BLOCKED",
+     "            state.block_code = ACTOR_BLOCKED if strikes == 1 else SCAN_DETECTED",
+     "tests/test_behaviour.py::test_repeat_offence_escalates"),
+    ("behaviour.py",
+     "            if state is None or state.blocked_until <= moment:",
+     "            if state is None:",
+     "tests/test_behaviour.py::test_burst_signal"),
+    ("behaviour.py",
+     "            if state.strikes and (moment - state.last_strike) <= self.policy.strike_reset_seconds:",
+     "            if state.last_strike and (moment - state.last_strike) <= self.policy.strike_reset_seconds:",
+     "tests/test_behaviour.py::test_strike_at_clock_zero_still_escalates"),
+    ("proxy.py", "            blocked = self.behaviour.check(caller)", "            blocked = None",
+     "tests/test_behaviour.py::test_proxy_blocks_the_scanner_not_the_customer"),
+    # ── Object scope (API1 BOLA) ────────────────────────────────────────
+    ("scope.py",
+     '        return ScopeDecision(False, object_id, "foreign-or-absent")',
+     '        return ScopeDecision(True, object_id, "owned")',
+     "tests/test_object_scope.py::test_foreign_object_is_refused_on_every_method"),
+    ("proxy.py", "            if not decision.allowed:", "            if False:",
+     "tests/test_object_scope.py::test_continuation_of_a_foreign_task_is_refused"),
+    ("scope.py",
+     '            if method in self._mandatory:\n                return ScopeDecision(False, None, "object-id-missing")',
+     '            if False:\n                return ScopeDecision(False, None, "object-id-missing")',
+     "tests/test_object_scope.py::test_mandatory_method_without_an_id_is_refused"),
+    ("scope.py", "        if unclassified:", "        if False:",
+     "tests/test_object_scope.py::test_unclassified_method_refuses_construction"),
+    ("tenancy.py", "                    if owner != caller:\n                        return False",
+     "                    if False:\n                        return False",
+     "tests/test_object_scope.py::test_claim_cannot_steal_an_owned_id"),
+    ("scope.py", "        if not isinstance(params, Mapping):", "        if False:",
+     "tests/test_object_scope.py::test_scope_refuses_unreadable_params_directly"),
+    ("gate.py", "    if profile.enforce_a2a_schema:", "    if False:",
+     "tests/test_object_scope.py::test_non_object_params_are_refused_end_to_end"),
+    ("proxy.py", "                if task_id and not self.tasks.claim(task_id, caller):",
+     "                if False:",
+     "tests/test_object_scope.py::test_response_id_cannot_steal_ownership"),
+    ("scope.py", "        if self._adopt and method not in self._mandatory:",
+     "        if self._adopt:",
+     "tests/test_object_scope.py::test_adopt_mode_never_adopts_on_a_mandatory_method"),
+]
+
+
+def run_test(pkg: pathlib.Path, test_id: str) -> tuple[int, str]:
+    # A restored module whose mutant and original share a size and an mtime second
+    # makes CPython reuse the mutant's __pycache__ entry, so the guard stays
+    # disabled while the file on disk looks clean. Purge bytecode and forbid writing it.
+    for cache in pkg.glob("__pycache__/*.pyc"):
+        cache.unlink(missing_ok=True)
+    proc = subprocess.run(
+        [VENV_PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", test_id],
+        cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+        timeout=180,
+    )
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def main() -> int:
+    pkg = resolve_package()
+    print(f"package under mutation: {pkg}")
+    rows = []
+    for name, anchor, replacement, test_id in MUTATIONS:
+        path = pkg / name
+        original = path.read_bytes()
+        flat = original.decode("utf-8").replace("\r\n", "\n")
+        count = flat.count(anchor)
+        if count != 1:
+            rows.append((name, "UNAPPLIED", f"anchor count {count}"))
+            continue
+        clean_rc, _ = run_test(pkg, test_id)
+        if clean_rc != 0:
+            rows.append((name, "VOID", "covering test red before mutation"))
+            continue
+        path.write_bytes(flat.replace(anchor, replacement, 1).encode("utf-8"))
+        try:
+            try:
+                py_compile.compile(str(path), doraise=True)
+            except py_compile.PyCompileError as exc:
+                rows.append((name, "BROKEN-MUTANT", str(exc)[:70]))
+                continue
+            rc, out = run_test(pkg, test_id)
+            rows.append((name, "KILLED" if rc != 0 else "SURVIVED",
+                         "" if rc != 0 else out.strip().splitlines()[-1][:70]))
+        finally:
+            path.write_bytes(original)
+        if path.read_bytes() != original:
+            rows.append((name, "RESTORE-FAILED", "bytes differ"))
+            continue
+        after_rc, _ = run_test(pkg, test_id)
+        if after_rc != 0:
+            rows.append((name, "RESTORE-FAILED", "test red after restore"))
+    killed = sum(1 for _, v, _ in rows if v == "KILLED")
+    bad = len(rows) - killed
+    for name, verdict, detail in rows:
+        print(f"{name:14} {verdict:14} {detail}")
+    print(f"\n{killed} killed, {bad} not killed")
+    return 0 if bad == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

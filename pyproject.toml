@@ -1,0 +1,51 @@
+[build-system]
+# PEP 639: setuptools below 77 silently ignores `license-files`, so the wheel
+# would declare Apache-2.0 and ship none of the licence text.
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "algovoi-waf"
+version = "0.3.0"
+description = "Semantic WAF for agentic / e-commerce payments — fail-closed A2A JSON-RPC gate, OWASP-mapped"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "AlgoVoi" }]
+keywords = [
+    "waf", "a2a", "x402", "agentic-payments", "prompt-injection",
+    "ssrf", "owasp", "keystone", "algovoi",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: Internet :: Proxy Servers",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+substrate = ["algovoi-substrate>=0.5.1"]
+
+[project.urls]
+Homepage = "https://algovoi.com"
+Repository = "https://github.com/chopmob-cloud/algovoi-waf"
+Issues = "https://github.com/chopmob-cloud/algovoi-waf/issues"
+
+[tool.setuptools]
+# Explicit, not discovered.  Discovery (`packages.find`) picked up the stale
+# `build/lib/...` copies left by an earlier wheel build and shipped them, so the
+# 0.3.0 wheel carried build/, tests/ and conformance/ (188 KB instead of 109 KB).
+# A wheel must contain the package plus its metadata and nothing else.
+packages = ["algovoi_waf"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "substrate: needs the optional algovoi-substrate backend; install the substrate extra to run it",
+]
