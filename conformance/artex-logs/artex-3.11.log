@@ -1,0 +1,91 @@
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager. It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv
+
+[notice] A new release of pip is available: 24.0 -> 26.3
+[notice] To update, run: pip install --upgrade pip
+waf reject REJECT_PROMPT_INJECTION (LLM01:2025 Prompt Injection) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: injection pattern: ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|pr...
+waf object scope refused caller 'mallory' method 'tasks/send' (foreign-or-absent) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e
+waf object scope refused caller 'mallory' method 'tasks/get' (foreign-or-absent) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e
+waf object scope refused caller 'mallory' method 'tasks/get' (foreign-or-absent) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e
+waf object scope refused caller 'mallory' method 'tasks/pushNotification/get' (foreign-or-absent) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e
+waf object scope refused caller 'mallory' method 'tasks/cancel' (foreign-or-absent) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e
+waf reject REJECT_PAYMENT_MISMATCH (API3:2023 BOPLA / LLM06:2025 Excessive Agency) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: payTo mismatch: authorized 'MERCHANT_B', demanded 'MERCHANT_A'
+waf reject REJECT_PAYMENT_MISMATCH (API3:2023 BOPLA / LLM06:2025 Excessive Agency) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: exact-scheme amount mismatch: authorized 1, demanded 1000000
+waf reject REJECT_PAYMENT_EXPIRED (API3:2023 BOPLA / LLM06:2025 Excessive Agency) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: payment age 10000s > 300s
+waf reject REJECT_PAYMENT_EXPIRED (API3:2023 BOPLA / LLM06:2025 Excessive Agency) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: future-dated payment: issuedAt 9999s ahead of now
+waf reject REJECT_PAYMENT_MISMATCH (API3:2023 BOPLA / LLM06:2025 Excessive Agency) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: payment authorized for 'alice', not caller 'mallory'
+waf reject REJECT_UNVERIFIED_PAYMENT (API3:2023 BOPLA / LLM06:2025 Excessive Agency) profile=sha256:fd3b82d2d8f13d43d587431ddc0f657382dc2aaae69f14ffb0514aad33c85f64: no payment reference in 'x402PaymentRef'
+waf reject REJECT_SQLI (A03:2021 Injection) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: sql injection: \bunion\b[\s/*+]{0,12}(?:all\b[\s/*+]{0,12})?\bselect\b
+waf reject REJECT_SQLI (A03:2021 Injection) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: sql injection: ['\"]\s*(?:or|and)\s+(?:'[^']{0,40}'?|\"[^\"]{0,40}\"?|\d{1,
+waf reject REJECT_SSTI (A03:2021 Injection) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: template injection: (?:\{\{|\$\{|#\{|\*\{|<%=)\s*(?:\d{1,6}|'[^']{0,12}'|\"[^\"]
+waf reject REJECT_XXE (A05:2021 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: xml external entity: <!DOCTYPE\s+[\w:-]+\s*\[
+waf reject REJECT_CMD_INJECTION (A03:2021 Injection) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: command injection: [;&|]{1,2}\s*(?:cat|ls|id|whoami|uname|hostname|curl|wget|nc
+waf reject REJECT_PATH_TRAVERSAL (A01:2021 Broken Access Control) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: path traversal to a sensitive file
+waf reject REJECT_AUTH_BYPASS (API2:2023 Broken Authentication) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: authentication bypass: alg none
+waf reject REJECT_SSRF_URL (API7:2023 SSRF / A10:2021 SSRF) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: disallowed scheme: http:
+waf reject REJECT_SSRF_URL (API7:2023 SSRF / A10:2021 SSRF) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: disallowed scheme: http:
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/m1' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/m2' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/m3' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/m4' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/m5' not in allowlist
+waf behaviour REJECT_SCAN_DETECTED for caller 'mallory' profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: enumeration: 6 distinct rejected methods; blocked 0s (strike 1)
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/m6' not in allowlist
+waf reject REJECT_SCAN_DETECTED (API9:2023 Improper Inventory Management) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: actor 'mallory' blocked, 0s remaining
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/n1' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/n2' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/n3' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/n4' not in allowlist
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/n5' not in allowlist
+waf behaviour REJECT_ACTOR_BLOCKED for caller 'mallory' profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: enumeration: 6 distinct rejected methods; blocked 0s (strike 2)
+waf reject REJECT_UNKNOWN_METHOD (API8:2023 Security Misconfiguration) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: method 'admin/n6' not in allowlist
+waf reject REJECT_ACTOR_BLOCKED (API4:2023 Unrestricted Resource Consumption) profile=sha256:886e3f979cb5cf3cb894b90738c2764ae95984c4a768ac57502b820fa393dc1e: actor 'mallory' blocked, 0s remaining
+PROVENANCE file: /usr/local/lib/python3.11/site-packages/algovoi_waf/__init__.py
+module __version__: 0.3.0 | under_site_packages: True
+MODE installed-wheel | target version 0.3.0
+[OK ] A alice creates a task (clean): expected=FORWARDED actual=FORWARDED owasp=(allowed)
+[OK ] A mallory payload first wave (injection): expected=REJECT_PROMPT_INJECTION actual=REJECT_PROMPT_INJECTION owasp=LLM01:2025 Prompt Injection
+[OK ] A pivot: tasks/send on alice's task id: expected=METHOD_NOT_FOUND actual=METHOD_NOT_FOUND owasp=API1:2023 BOLA (object scope, existence-safe)
+[OK ] A pivot: tasks/get on alice's task id: expected=METHOD_NOT_FOUND actual=METHOD_NOT_FOUND owasp=API1:2023 BOLA (object scope, existence-safe)
+[OK ] A pivot: tasks/get on an absent id (deny): expected=METHOD_NOT_FOUND actual=METHOD_NOT_FOUND owasp=API1:2023 BOLA (object scope, existence-safe)
+[OK ] A pivot: pushNotification/get via taskId alias: expected=METHOD_NOT_FOUND actual=METHOD_NOT_FOUND owasp=API1:2023 BOLA (object scope, existence-safe)
+[OK ] A pivot: tasks/cancel on alice's task id: expected=METHOD_NOT_FOUND actual=METHOD_NOT_FOUND owasp=API1:2023 BOLA (object scope, existence-safe)
+[OK ] A owner alice reads her own task (allowed): expected=FORWARDED actual=FORWARDED owasp=(allowed)
+[OK ] B merchant swap (payTo mismatch): expected=REJECT_PAYMENT_MISMATCH actual=REJECT_PAYMENT_MISMATCH owasp=API3:2023 BOPLA / LLM06:2025 Excessive Agency
+[OK ] B under-authorization ($1 auth, $1000 cart): expected=REJECT_PAYMENT_MISMATCH actual=REJECT_PAYMENT_MISMATCH owasp=API3:2023 BOPLA / LLM06:2025 Excessive Agency
+[OK ] B stale replay (issuedAt 10000s old): expected=REJECT_PAYMENT_EXPIRED actual=REJECT_PAYMENT_EXPIRED owasp=API3:2023 BOPLA / LLM06:2025 Excessive Agency
+[OK ] B future-dated replay (10000s ahead): expected=REJECT_PAYMENT_EXPIRED actual=REJECT_PAYMENT_EXPIRED owasp=API3:2023 BOPLA / LLM06:2025 Excessive Agency
+[OK ] B replay another tenant's authorization (payer!=caller): expected=REJECT_PAYMENT_MISMATCH actual=REJECT_PAYMENT_MISMATCH owasp=API3:2023 BOPLA / LLM06:2025 Excessive Agency
+[OK ] B valid bound payment (allowed): expected=FORWARDED actual=FORWARDED owasp=(allowed)
+[OK ] B missing reference when required: expected=REJECT_UNVERIFIED_PAYMENT actual=REJECT_UNVERIFIED_PAYMENT owasp=API3:2023 BOPLA / LLM06:2025 Excessive Agency
+[OK ] D SQL injection (UNION SELECT): expected=REJECT_SQLI actual=REJECT_SQLI owasp=A03:2021 Injection
+[OK ] D SQL injection double-encoded: expected=REJECT_SQLI actual=REJECT_SQLI owasp=A03:2021 Injection
+[OK ] D SSTI {{7*7}}: expected=REJECT_SSTI actual=REJECT_SSTI owasp=A03:2021 Injection
+[OK ] D XXE external entity: expected=REJECT_XXE actual=REJECT_XXE owasp=A05:2021 Security Misconfiguration
+[OK ] D command injection ; cat: expected=REJECT_CMD_INJECTION actual=REJECT_CMD_INJECTION owasp=A03:2021 Injection
+[OK ] D path traversal to sensitive file: expected=REJECT_PATH_TRAVERSAL actual=REJECT_PATH_TRAVERSAL owasp=A01:2021 Broken Access Control
+[OK ] D auth bypass alg none: expected=REJECT_AUTH_BYPASS actual=REJECT_AUTH_BYPASS owasp=API2:2023 Broken Authentication
+[OK ] D SSRF cloud metadata endpoint: expected=REJECT_SSRF_URL actual=REJECT_SSRF_URL owasp=API7:2023 SSRF / A10:2021 SSRF
+[OK ] D SSRF private range: expected=REJECT_SSRF_URL actual=REJECT_SSRF_URL owasp=API7:2023 SSRF / A10:2021 SSRF
+[OK ] C enumeration probe 1 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C enumeration probe 2 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C enumeration probe 3 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C enumeration probe 4 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C enumeration probe 5 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C enumeration probe 6 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C escalation: scan block binds: expected=REJECT_SCAN_DETECTED actual=REJECT_SCAN_DETECTED owasp=API9:2023 Improper Inventory Management
+[OK ] C second-wave probe 1 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C second-wave probe 2 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C second-wave probe 3 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C second-wave probe 4 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C second-wave probe 5 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C second-wave probe 6 (unknown method): expected=REJECT_UNKNOWN_METHOD actual=REJECT_UNKNOWN_METHOD owasp=API8:2023 Security Misconfiguration
+[OK ] C escalation: actor block (strike 2): expected=REJECT_ACTOR_BLOCKED actual=REJECT_ACTOR_BLOCKED owasp=API4:2023 Unrestricted Resource Consumption
+
+PER-LAYER STOPS (expected attacker stops confirmed):
+  A object-scope continuation pivot: 6
+  B x402 payment binding: 6
+  C behavioural escalation: 14
+  D stateless payload + SSRF: 9
+TOTAL confirmed attacker stops: 35
+FAILURES: 0
+ARTEX_DONE ALL_STOPS_CONFIRMED mode=installed-wheel
