@@ -9,7 +9,7 @@ It answers one question for every inbound message: *should this reach the
 agent?* — and refuses with a stable, OWASP-mapped reject code when the answer
 is no.
 
-**Version 0.3.0**
+**Version 0.3.1**
 
 ## Install
 
@@ -33,7 +33,7 @@ real backend is installed.
 
 | Control | Reject code | OWASP |
 |---|---|---|
-| Prompt injection (patterns, homoglyph, base64) | `REJECT_PROMPT_INJECTION` | LLM01:2025 Prompt Injection |
+| Prompt injection (patterns, homoglyph, base64, indirect carriers + dict keys, raw+NFKC) | `REJECT_PROMPT_INJECTION` | LLM01:2025 Prompt Injection |
 | Oversized prompt / task | `REJECT_PROMPT_OVER_SIZE`, `REJECT_OVER_TASK_SIZE` | API4:2023 Unrestricted Resource Consumption |
 | SSRF (private ranges, cloud metadata, scheme, host) | `REJECT_SSRF_URL` | API7:2023 / A10:2021 SSRF |
 | Unknown method / malformed JSON-RPC | `REJECT_UNKNOWN_METHOD`, `REJECT_SCHEMA` | API8:2023 Security Misconfiguration |
@@ -108,6 +108,15 @@ The payload screen is a profile field (`block_attack_payloads`, default on), so
 turning it off produces a different, auditable `profile_ref`. The tracker is
 operational like the DNS-resolution screen: tune it with `BehaviourPolicy(...)`
 and the pinned policy address does not move.
+
+The prompt screen also covers **indirect injection** (LLM01:2025): it walks every
+string in the message, values and dict keys, not only `text` parts, so an
+instruction smuggled through a tool result, an MCP tool description, a dict key or
+file text is refused before it reaches the model. Each string is scanned in both
+its raw and NFKC form: NFKC folds full-width and compatibility look-alikes the
+Cyrillic/Greek homoglyph map does not cover, while the raw form catches combining
+marks that NFKC would compose away. `conformance/artex.py` exercises this as layer
+E alongside the object-scope, payment, behavioural and payload waves.
 
 ## Object scope: the pivot after the payloads fail
 
@@ -207,26 +216,27 @@ never reaches the agent.
 ## Conformance
 
 `conformance/algovoi_waf_v1/` holds `vectors.json` (the pinned `profile_ref` +
-snapshot and 33 accept/reject vectors) and `verify.py`, an **independent**
+snapshot and 42 accept/reject vectors) and `verify.py`, an **independent**
 reimplementation of the gate — it does not import the package, so a single
 implementation bug cannot make the vectors self-validating. It also re-derives
 `profile_ref` from the snapshot.
 
 ```bash
-python conformance/algovoi_waf_v1/verify.py   # 34/34 (33 vectors + meta)
+python conformance/algovoi_waf_v1/verify.py   # 43/43 (42 vectors + meta)
 ```
 
 The stateful controls (rate, concurrency, tenancy, object scope), the ASGI app
 and the published metadata are tested under `tests/` — they are not expressible
-as stateless message vectors. 65 tests:
+as stateless message vectors. 74 tests:
 
 ```bash
-python -m pytest tests -q -m "not substrate"   # 64 passed, 1 deselected
+python -m pytest tests -q -m "not substrate"   # 73 passed, 1 deselected
 python -m pytest tests -q -m substrate         # 1 passed — needs the substrate extra
 ```
 
 | File | Tests | Covers |
 |---|---|---|
+| `tests/test_ai_injection.py` | 9 | indirect carriers, raw+NFKC evasion, dict keys, size precedence (LLM01:2025) |
 | `tests/test_attack_payloads.py` | 10 | payload classes + benign controls |
 | `tests/test_behaviour.py` | 8 | burst, enumeration, ratio, escalation |
 | `tests/test_concurrency.py` | 1 | per-caller in-flight cap |
@@ -251,13 +261,13 @@ not from the source tree. Every count in them is re-derived by
 
 | Check | Result |
 |---|---|
-| Full suite, optional backend installed | 65 passed, 0 skipped |
-| Portable suite, `-m "not substrate"` | 64 passed, 1 deselected, 0 skipped |
-| Independent conformance verifier | 34/34 |
-| Guard mutation matrix | 21 planted mutations, 21 killed, 0 survived |
+| Full suite, optional backend installed | 74 passed, 0 skipped |
+| Portable suite, `-m "not substrate"` | 73 passed, 1 deselected, 0 skipped |
+| Independent conformance verifier | 43/43 |
+| Guard mutation matrix | 25 planted mutations, 25 killed, 0 survived |
 | Clean-room build (`python:3.12-slim`) | wheel + sdist, `twine check` PASSED on both |
-| Sdist's own suite against the installed wheel | 65 passed, 0 skipped |
-| Declared Python floor (`python:3.10-slim`) | 65 passed, 0 skipped |
+| Sdist's own suite against the installed wheel | 74 passed, 0 skipped |
+| Declared Python floor (`python:3.10-slim`) | 74 passed, 0 skipped |
 | Secret scan of the published tree | 0 findings; planted control 1 |
 
 The pinned policy address is
@@ -273,7 +283,7 @@ original bytes and requires the test to pass again:
 
 ```bash
 pip install algovoi-waf pytest
-python conformance/mutations.py    # 21 killed, 0 not killed
+python conformance/mutations.py    # 25 killed, 0 not killed
 ```
 
 It refuses to run when `algovoi_waf` resolves outside site-packages. A source

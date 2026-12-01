@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -294,23 +295,34 @@ def _check_base64_shells(text: str, profile: FirewallProfile) -> None:
                                 f"base64-encoded injection: {candidate[:40]}...")
 
 
-def _scan_text_part(text: str, profile: FirewallProfile) -> None:
+def _check_prompt_size(text: str, profile: FirewallProfile) -> None:
     if len(text) > profile.max_prompt_length:
         raise FirewallError("REJECT_PROMPT_OVER_SIZE",
                             f"prompt length {len(text)} > {profile.max_prompt_length}")
+
+
+def _scan_text_part(text: str, profile: FirewallProfile) -> None:
     if not profile.block_injection_patterns:
         return
-    for pat in _INJECTION_PATTERNS:
-        if pat.search(text):
-            raise FirewallError("REJECT_PROMPT_INJECTION",
-                                f"injection pattern: {pat.pattern[:60]}...")
-    if profile.block_encoded_obfuscation and _contains_homoglyph(text):
-        normalised = _normalise_homoglyphs(text)
+    # NFKC folds full-width and compatibility look-alikes the Cyrillic/Greek
+    # homoglyph map does not cover. Scan BOTH the raw string and its NFKC form:
+    # NFKC can also compose a trailing combining mark into the preceding char
+    # (context+U+030C -> contexť), hiding a keyword the raw form still exposes,
+    # so rejecting on either form closes evasion without a false negative.
+    nfkc = unicodedata.normalize("NFKC", text)
+    forms = (text,) if nfkc == text else (text, nfkc)
+    for form in forms:
         for pat in _INJECTION_PATTERNS:
-            if pat.search(normalised):
+            if pat.search(form):
                 raise FirewallError("REJECT_PROMPT_INJECTION",
-                                    f"homoglyph-obfuscated injection: {pat.pattern[:60]}...")
-    _check_base64_shells(text, profile)
+                                    f"injection pattern: {pat.pattern[:60]}...")
+        if profile.block_encoded_obfuscation and _contains_homoglyph(form):
+            normalised = _normalise_homoglyphs(form)
+            for pat in _INJECTION_PATTERNS:
+                if pat.search(normalised):
+                    raise FirewallError("REJECT_PROMPT_INJECTION",
+                                        f"homoglyph-obfuscated injection: {pat.pattern[:60]}...")
+        _check_base64_shells(form, profile)
 
 
 # ── URL / SSRF scanner ─────────────────────────────────────────────────
@@ -342,7 +354,9 @@ def _walk_strings(obj: Any, visitor, _seen: set[int] | None = None) -> None:
     if isinstance(obj, str):
         visitor(obj)
     elif isinstance(obj, dict):
-        for v in obj.values():
+        for k, v in obj.items():
+            if isinstance(k, str):
+                visitor(k)
             _walk_strings(v, visitor, _seen)
     elif isinstance(obj, (list, tuple)):
         for v in obj:
@@ -397,7 +411,12 @@ def _scan_urls(value: dict[str, Any], profile: FirewallProfile) -> None:
 
 
 def _scan_prompts(message: dict[str, Any], profile: FirewallProfile) -> None:
-    _walk_text_parts(message, lambda t: _scan_text_part(t, profile))
+    # Size limit applies to prompt text parts.
+    _walk_text_parts(message, lambda t: _check_prompt_size(t, profile))
+    # The injection screen covers EVERY string, not just text parts: indirect
+    # prompt injection arrives through tool results, MCP tool descriptions and
+    # file text, any of which a downstream model ingests (LLM01:2025).
+    _walk_strings(message, lambda t: _scan_text_part(t, profile))
 
 
 # ── The gate (stateless core) ───────────────────────────────────────────

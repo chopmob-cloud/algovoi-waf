@@ -95,6 +95,16 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
      "tests/test_behaviour.py::test_strike_at_clock_zero_still_escalates"),
     ("proxy.py", "            blocked = self.behaviour.check(caller)", "            blocked = None",
      "tests/test_behaviour.py::test_proxy_blocks_the_scanner_not_the_customer"),
+    # ── AI-layer injection (LLM01:2025) ─────────────────────────────────
+    ("gate.py", '    nfkc = unicodedata.normalize("NFKC", text)', "    nfkc = text",
+     "tests/test_ai_injection.py::test_fullwidth_unicode_injection_is_refused"),
+    ("gate.py", "    forms = (text,) if nfkc == text else (text, nfkc)", "    forms = (nfkc,)",
+     "tests/test_ai_injection.py::test_combining_mark_evasion_is_refused"),
+    ("gate.py", "    _walk_strings(message, lambda t: _scan_text_part(t, profile))",
+     "    _walk_text_parts(message, lambda t: _scan_text_part(t, profile))",
+     "tests/test_ai_injection.py::test_indirect_injection_in_tool_result_is_refused"),
+    ("gate.py", "            if isinstance(k, str):", "            if False:",
+     "tests/test_ai_injection.py::test_injection_in_dict_key_is_refused"),
     # ── Object scope (API1 BOLA) ────────────────────────────────────────
     ("scope.py",
      '        return ScopeDecision(False, object_id, "foreign-or-absent")',

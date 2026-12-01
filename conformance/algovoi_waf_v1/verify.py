@@ -22,6 +22,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -197,18 +198,25 @@ def _check_base64_shells(text: str) -> str | None:
     return None
 
 
-def _scan_text(text: str, max_len: int) -> str | None:
-    if len(text) > max_len:
-        return f"prompt length {len(text)} > {max_len}"
-    for pat in _INJECTION_PATTERNS:
-        if pat.search(text):
-            return f"injection pattern: {pat.pattern[:60]}..."
-    if _contains_homoglyph(text):
-        normalised = _normalise_homoglyphs(text)
+def _scan_text(text: str) -> str | None:
+    # Scan raw + NFKC (mirrors the package): NFKC folds full-width look-alikes but
+    # can compose a combining mark into a char the patterns no longer match, so the
+    # raw form must still be scanned (reject if either matches).
+    nfkc = unicodedata.normalize("NFKC", text)
+    forms = (text,) if nfkc == text else (text, nfkc)
+    for form in forms:
         for pat in _INJECTION_PATTERNS:
-            if pat.search(normalised):
-                return f"homoglyph-obfuscated injection: {pat.pattern[:60]}..."
-    return _check_base64_shells(text)
+            if pat.search(form):
+                return f"injection pattern: {pat.pattern[:60]}..."
+        if _contains_homoglyph(form):
+            normalised = _normalise_homoglyphs(form)
+            for pat in _INJECTION_PATTERNS:
+                if pat.search(normalised):
+                    return f"homoglyph-obfuscated injection: {pat.pattern[:60]}..."
+        problem = _check_base64_shells(form)
+        if problem:
+            return problem
+    return None
 
 
 def _scan_url(obj: Any) -> str | None:
@@ -239,7 +247,12 @@ def _scan_url(obj: Any) -> str | None:
                 if problem:
                     return problem
         elif isinstance(o, dict):
-            for v in o.values():
+            for k, v in o.items():
+                if isinstance(k, str):
+                    for u in _URL_RE.findall(k):
+                        problem = _check(u)
+                        if problem:
+                            return problem
                 problem = _walk(v)
                 if problem:
                     return problem
@@ -266,7 +279,9 @@ def _walk_strings(obj: Any) -> list[str]:
         if isinstance(o, str):
             out.append(o)
         elif isinstance(o, dict):
-            for v in o.values():
+            for k, v in o.items():
+                if isinstance(k, str):
+                    out.append(k)
                 _walk(v)
         elif isinstance(o, (list, tuple)):
             for v in o:
@@ -406,13 +421,15 @@ def verify_gate_message(message: dict, *,
     if message.get("jsonrpc") != "2.0":
         return False, "REJECT_SCHEMA"
 
-    # 3. Prompt injection
+    # 3. Prompt injection — size on text parts, injection screen on EVERY string
+    #    (indirect injection arrives via tool results / descriptions, LLM01:2025).
     if block_injection:
         for text in _walk_text_parts(message):
-            problem = _scan_text(text, max_prompt_length)
+            if len(text) > max_prompt_length:
+                return False, "REJECT_PROMPT_OVER_SIZE"
+        for text in _walk_strings(message):
+            problem = _scan_text(text)
             if problem:
-                if "length" in problem.lower() and ">" in problem:
-                    return False, "REJECT_PROMPT_OVER_SIZE"
                 return False, "REJECT_PROMPT_INJECTION"
 
     # 4. Attack-payload classes
