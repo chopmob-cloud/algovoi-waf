@@ -606,41 +606,54 @@ def gate_message(
     if message.get("jsonrpc") != "2.0":
         raise FirewallError("REJECT_SCHEMA", "jsonrpc != '2.0'")
 
-    # 3. Message size (JCS-stable)
-    raw = canonicalize_bytes(message)
+    # 3. Message size (JCS-stable). A hostile deeply-nested message can exhaust
+    #    the parser stack; fail closed with a clean reject rather than crash the
+    #    caller (0.3.3 DoS bound).
+    try:
+        raw = canonicalize_bytes(message)
+    except RecursionError:
+        raise FirewallError("REJECT_SCHEMA", "message nesting exceeds parser depth")
     if len(raw) > profile.max_task_message_size:
         raise FirewallError("REJECT_OVER_TASK_SIZE",
                             f"JCS size {len(raw)} > {profile.max_task_message_size}")
 
-    # 4. Prompt injection scan
-    if profile.block_injection_patterns:
-        _scan_prompts(message, profile)
+    # 4-7. The injection, attack, SSRF and payment screens walk the message
+    #    recursively. A hostile deep message can overflow a walker even when
+    #    canonicalisation succeeded (the walker stack sits deeper than the
+    #    canonicaliser's), so guard the whole body and fail closed (0.3.3).
+    try:
+        # 4. Prompt injection scan
+        if profile.block_injection_patterns:
+            _scan_prompts(message, profile)
 
-    # 5. Attack-payload screen — SQLi, SSTI, XXE, command injection,
-    #    path traversal, unsigned-token bypass (ARTEX-class first wave).
-    if profile.block_attack_payloads:
-        hit = scan_message(message)
-        if hit is not None:
-            raise FirewallError(hit[0], hit[1])
+        # 5. Attack-payload screen — SQLi, SSTI, XXE, command injection,
+        #    path traversal, unsigned-token bypass (ARTEX-class first wave).
+        if profile.block_attack_payloads:
+            hit = scan_message(message)
+            if hit is not None:
+                raise FirewallError(hit[0], hit[1])
 
-    # 6. URL / SSRF scan
-    if profile.block_private_ranges or profile.block_metadata_endpoints:
+        # 6. URL / SSRF scan. Scheme and extra-host policy apply regardless of the
+        #    private-range / metadata flags: each check is guarded inside _scan_urls,
+        #    so gating the whole call on those two flags failed open (0.3.3 fix).
         _scan_urls(message, profile)
 
-    # 7. Payment binding — require a reference on settling methods when the
-    #    profile demands one; always validate a reference that IS present.
-    require_ref = (profile.require_payment_reference
-                   and method in profile.payment_methods)
-    result = check_payment(
-        message,
-        require=require_ref,
-        max_age_seconds=profile.max_payment_age_seconds,
-        clock_skew_seconds=profile.payment_clock_skew_seconds,
-        ref_field=profile.payment_ref_field,
-        requirements_field=profile.payment_requirements_field,
-        now=now,
-    )
-    if not result.ok:
-        raise FirewallError(result.code, result.reason)
+        # 7. Payment binding — require a reference on settling methods when the
+        #    profile demands one; always validate a reference that IS present.
+        require_ref = (profile.require_payment_reference
+                       and method in profile.payment_methods)
+        result = check_payment(
+            message,
+            require=require_ref,
+            max_age_seconds=profile.max_payment_age_seconds,
+            clock_skew_seconds=profile.payment_clock_skew_seconds,
+            ref_field=profile.payment_ref_field,
+            requirements_field=profile.payment_requirements_field,
+            now=now,
+        )
+        if not result.ok:
+            raise FirewallError(result.code, result.reason)
+    except RecursionError:
+        raise FirewallError("REJECT_SCHEMA", "message nesting exceeds walker depth")
 
     return True

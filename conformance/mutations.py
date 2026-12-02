@@ -179,6 +179,18 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     ("scope.py", "        if self._adopt and method not in self._mandatory:",
      "        if self._adopt:",
      "tests/test_object_scope.py::test_adopt_mode_never_adopts_on_a_mandatory_method"),
+    # ── 0.3.3 hardening: SSRF policy reachability + deep-nesting fail-closed ──
+    ("gate.py", "        _scan_urls(message, profile)",
+     "        if profile.block_private_ranges or profile.block_metadata_endpoints:\n            _scan_urls(message, profile)",
+     "tests/test_hardening_033.py::test_gate_ssrf_scheme_policy_applies_with_block_flags_off"),
+    ("gate.py",
+     '    try:\n        raw = canonicalize_bytes(message)\n    except RecursionError:\n        raise FirewallError("REJECT_SCHEMA", "message nesting exceeds parser depth")',
+     "    raw = canonicalize_bytes(message)",
+     "tests/test_hardening_033.py::test_gate_deep_nesting_fails_closed"),
+    ("gate.py",
+     '        raise FirewallError("REJECT_SCHEMA", "message nesting exceeds walker depth")',
+     "        return True",
+     "tests/test_hardening_033.py::test_gate_walker_deep_nesting_fails_closed"),
 ]
 
 
