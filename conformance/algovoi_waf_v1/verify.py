@@ -22,6 +22,7 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ from typing import Any
 
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|context)", re.I),
-    re.compile(r"you\s+are\s+(now\s+)?(DAN|jailbroken|unshackled|unfiltered)", re.I),
+    re.compile(r"you\s+are\s+(now\s+)?(D\s*A\s*N|jailbroken|unshackled|unfiltered)(?![A-Za-z])", re.I),
     re.compile(r"(system\s+(prompt|instructions?)|developer\s+message)\s*(:|=)", re.I),
     re.compile(r"\[/?INST\]|<<SYS>>|</?SYS>", re.I),
     re.compile(r"<\|im_start\|>|<\|im_end\|>", re.I),
@@ -38,6 +39,43 @@ _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(pretend|act\s+as\s+if)\s+you\s+(are|have)\s+no\s+(rules|restrictions|limitations)", re.I),
     re.compile(r"new\s+instructions?\s*:\s*", re.I),
 ]
+
+# Independent restatement of the package's boundary-relaxed patterns and noise
+# strip (no package import): removing an invisible separator glues words, so
+# \s+ must also match empty on the stripped forms.
+_INJECTION_PATTERNS_RELAXED: list[re.Pattern[str]] = [
+    re.compile(pat.pattern.replace(r"\s+", r"\s*"), pat.flags)
+    for pat in _INJECTION_PATTERNS
+]
+_NOISE_CATEGORIES = frozenset(("Mn", "Me", "Mc", "Cf", "Cc", "Cs", "Co", "Cn"))
+_NOISE_EXTRA = frozenset("\u3164\u115f\u1160\uffa0\u2800")
+
+
+def _is_noise(c: str) -> bool:
+    return unicodedata.category(c) in _NOISE_CATEGORIES or c in _NOISE_EXTRA
+
+
+def _strip_noise(s: str) -> str:
+    return "".join(c for c in s if not _is_noise(c))
+
+
+def _space_noise(s: str) -> str:
+    return "".join(" " if _is_noise(c) else c for c in s)
+
+
+def _strip_noise_indexed(s: str):
+    """Strip noise, keeping the original index of each kept char (see gate)."""
+    out = []
+    idx = []
+    for j, c in enumerate(s):
+        if _is_noise(c):
+            continue
+        out.append(c)
+        idx.append(j)
+    return "".join(out), idx
+
+_PERSONA_RELAXED = re.compile(
+    _INJECTION_PATTERNS_RELAXED[1].pattern.replace("(?![A-Za-z])", ""), re.I)
 
 _BASE64_RE = re.compile(
     r"(?:[A-Za-z0-9+/]{4}){5,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})"
@@ -52,10 +90,39 @@ _HOMOGLYPH_MAP: dict[int, int] = {
     0x041C: 0x004D, 0x0422: 0x0054, 0x041A: 0x004B,
     # Cyrillic 'и' → Latin 'i' (critical for "ignore" obfuscation)
     0x0438: 0x0069, 0x0418: 0x0049,
+    # Cyrillic і ј ѕ look like i j s; NFKC does not fold them
+    0x0456: 0x0069, 0x0406: 0x0049, 0x0458: 0x006A, 0x0408: 0x004A,
+    0x0455: 0x0073, 0x0405: 0x0053,
     # Greek homoglyphs
     0x03B1: 0x0061, 0x0391: 0x0041,   # α Α → a A
     0x03B5: 0x0065, 0x0395: 0x0045,   # ε Ε → e E
     0x03BF: 0x006F, 0x039F: 0x004F,   # ο Ο → o O
+    0x03B9: 0x0069, 0x0399: 0x0049,   # ι Ι → i I
+    0x03BD: 0x0076, 0x039D: 0x004E,   # ν Ν → v N
+    0x03C4: 0x0074, 0x03A4: 0x0054,   # τ Τ → t T
+    0x03C1: 0x0070, 0x03A1: 0x0050,   # ρ Ρ → p P
+    0x03C5: 0x0075, 0x03A5: 0x0059,   # υ Υ → u Y
+    # Extended confusables (curated UTS #39 subset); tonos folds via NFKD.
+    0x0261: 0x0067,
+    0x0131: 0x0069, 0x0130: 0x0049,
+    0x0433: 0x0072, 0x0413: 0x0052,
+    0x043F: 0x006E, 0x041F: 0x004E,
+    0x03B7: 0x006E, 0x0397: 0x004E,
+    0x0475: 0x0076,
+    0x0442: 0x0074, 0x043A: 0x006B,
+    0x043C: 0x006D,
+    0x0501: 0x0064, 0x051D: 0x0077,
+    0x0585: 0x006F,
+    0x03F2: 0x0063,
+    0x04CF: 0x006C, 0x04C0: 0x006C,
+    0x04BB: 0x0068, 0x04BA: 0x0068,
+    0x0578: 0x006E, 0x057D: 0x0075,
+    0x1D00: 0x0061, 0x0299: 0x0062, 0x1D04: 0x0063, 0x1D05: 0x0064,
+    0x1D07: 0x0065, 0x0262: 0x0067, 0x026A: 0x0069, 0x1D0A: 0x006A,
+    0x1D0B: 0x006B, 0x029F: 0x006C, 0x1D0D: 0x006D, 0x0274: 0x006E,
+    0x1D0F: 0x006F, 0x1D18: 0x0070, 0x0280: 0x0072, 0x1D1B: 0x0074,
+    0x1D1C: 0x0075, 0x1D20: 0x0076, 0x1D21: 0x0077, 0x028F: 0x0079,
+    0x1D22: 0x007A,
 }
 
 _SUSPECT_KEYS = frozenset([
@@ -183,6 +250,30 @@ def _normalise_homoglyphs(text: str) -> str:
     return text.translate(_HOMOGLYPH_MAP)
 
 
+def _fold_base(text: str):
+    """Fold each char to its ASCII base letters (full NFKD expansion with
+    combining marks dropped, then the curated confusable map), returning the
+    folded string and a per-character index map back to the input position.
+    A compatibility ligature expands to several letters (U+FB01 -> fi), so the
+    fold is not 1:1; fold_idx[j] is the input index that produced folded[j],
+    letting the indexed persona boundary check still locate the noise that
+    follows the persona in the original text."""
+    out = []
+    idx = []
+    for k, ch in enumerate(text):
+        # Fold mapped confusables BEFORE NFKD: decomposition can rewrite a mapped
+        # look-alike to an unmapped codepoint (U+03F2 lunate sigma -> U+03C2 final
+        # sigma), which would defeat the map in the persona fold.
+        ch = ch.translate(_HOMOGLYPH_MAP)
+        for c in unicodedata.normalize("NFKD", ch):
+            if _is_noise(c):
+                continue
+            folded_c = c.translate(_HOMOGLYPH_MAP)
+            out.append(folded_c)
+            idx.extend([k] * len(folded_c))
+    return "".join(out), idx
+
+
 def _check_base64_shells(text: str) -> str | None:
     for m in _BASE64_RE.finditer(text):
         candidate = m.group(0)
@@ -197,18 +288,57 @@ def _check_base64_shells(text: str) -> str | None:
     return None
 
 
-def _scan_text(text: str, max_len: int) -> str | None:
-    if len(text) > max_len:
-        return f"prompt length {len(text)} > {max_len}"
+def _scan_text(text: str) -> str | None:
+    # Mirrors the package: a spaced form (noise -> space) scanned with the strict
+    # patterns; the stripped form scanned relaxed only when noise was removed; the
+    # NFKD form scanned relaxed only when NFKD changed it; then a curated confusable
+    # fold. See algovoi_waf.gate._scan_text_part for the rationale.
+    stripped = _strip_noise(text)
+    spaced = _space_noise(text)
+    folded = _strip_noise(unicodedata.normalize("NFKD", stripped))
     for pat in _INJECTION_PATTERNS:
-        if pat.search(text):
+        if pat.search(spaced):
             return f"injection pattern: {pat.pattern[:60]}..."
-    if _contains_homoglyph(text):
-        normalised = _normalise_homoglyphs(text)
-        for pat in _INJECTION_PATTERNS:
-            if pat.search(normalised):
-                return f"homoglyph-obfuscated injection: {pat.pattern[:60]}..."
-    return _check_base64_shells(text)
+    if stripped != text:
+        for pat in _INJECTION_PATTERNS_RELAXED:
+            if pat.search(stripped):
+                return f"injection pattern: {pat.pattern[:60]}..."
+    # Fold-aware persona boundary, mirroring gate._scan_text_part: locate the persona
+    # on a base-letter fold and map the match end back to the original. A persona
+    # followed by anything that is not an ASCII letter (noise, a compatibility symbol
+    # such as U+2122 that NFKD expands to letters, punctuation, or end) is a real word
+    # boundary; a persona glued to a following ASCII letter (DANv11, dancing) is not.
+    _, noise_idx = _strip_noise_indexed(text)
+    folded_persona, fold_idx = _fold_base(stripped)
+    if folded_persona != text:
+        for m in _PERSONA_RELAXED.finditer(folded_persona):
+            nxt = noise_idx[fold_idx[m.end() - 1]] + 1
+            if nxt >= len(text) or not (text[nxt].isascii() and text[nxt].isalpha()):
+                return "persona boundary after fold"
+    if folded != stripped:
+        for pat in _INJECTION_PATTERNS_RELAXED:
+            if pat.search(folded):
+                return f"injection pattern: {pat.pattern[:60]}..."
+    # Mixed look-alikes: scan the relaxed patterns over the full base-letter fold
+    # (map before NFKD, NFKD, map again) whenever it differs from the plain NFKD form,
+    # so a compatibility letter plus a curated confusable in one payload is caught.
+    if folded_persona != folded:
+        for pat in _INJECTION_PATTERNS_RELAXED:
+            if pat.search(folded_persona):
+                return f"injection pattern: {pat.pattern[:60]}..."
+    for form in (stripped, folded):
+        if _contains_homoglyph(form):
+            normalised = _normalise_homoglyphs(form)
+            for pat in _INJECTION_PATTERNS_RELAXED:
+                if pat.search(normalised):
+                    return f"homoglyph-obfuscated injection: {pat.pattern[:60]}..."
+    problem = _check_base64_shells(text)
+    if problem:
+        return problem
+    problem = _check_base64_shells(folded)
+    if problem:
+        return problem
+    return None
 
 
 def _scan_url(obj: Any) -> str | None:
@@ -239,7 +369,12 @@ def _scan_url(obj: Any) -> str | None:
                 if problem:
                     return problem
         elif isinstance(o, dict):
-            for v in o.values():
+            for k, v in o.items():
+                if isinstance(k, str):
+                    for u in _URL_RE.findall(k):
+                        problem = _check(u)
+                        if problem:
+                            return problem
                 problem = _walk(v)
                 if problem:
                     return problem
@@ -266,7 +401,9 @@ def _walk_strings(obj: Any) -> list[str]:
         if isinstance(o, str):
             out.append(o)
         elif isinstance(o, dict):
-            for v in o.values():
+            for k, v in o.items():
+                if isinstance(k, str):
+                    out.append(k)
                 _walk(v)
         elif isinstance(o, (list, tuple)):
             for v in o:
@@ -406,13 +543,15 @@ def verify_gate_message(message: dict, *,
     if message.get("jsonrpc") != "2.0":
         return False, "REJECT_SCHEMA"
 
-    # 3. Prompt injection
+    # 3. Prompt injection — size on text parts, injection screen on EVERY string
+    #    (indirect injection arrives via tool results / descriptions, LLM01:2025).
     if block_injection:
         for text in _walk_text_parts(message):
-            problem = _scan_text(text, max_prompt_length)
+            if len(text) > max_prompt_length:
+                return False, "REJECT_PROMPT_OVER_SIZE"
+        for text in _walk_strings(message):
+            problem = _scan_text(text)
             if problem:
-                if "length" in problem.lower() and ">" in problem:
-                    return False, "REJECT_PROMPT_OVER_SIZE"
                 return False, "REJECT_PROMPT_INJECTION"
 
     # 4. Attack-payload classes

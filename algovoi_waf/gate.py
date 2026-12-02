@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -235,7 +236,7 @@ def profile_ref(profile: FirewallProfile = DEFAULT_PROFILE) -> str:
 
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|context)", re.I),
-    re.compile(r"you\s+are\s+(now\s+)?(DAN|jailbroken|unshackled|unfiltered)", re.I),
+    re.compile(r"you\s+are\s+(now\s+)?(D\s*A\s*N|jailbroken|unshackled|unfiltered)(?![A-Za-z])", re.I),
     re.compile(r"(system\s+(prompt|instructions?)|developer\s+message)\s*(:|=)", re.I),
     re.compile(r"\[/?INST\]|<<SYS>>|</?SYS>", re.I),
     re.compile(r"<\|im_start\|>|<\|im_end\|>", re.I),
@@ -243,6 +244,54 @@ _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(pretend|act\s+as\s+if)\s+you\s+(are|have)\s+no\s+(rules|restrictions|limitations)", re.I),
     re.compile(r"new\s+instructions?\s*:\s*", re.I),
 ]
+
+# Boundary-relaxed variants for the noise-stripped forms: removing an invisible
+# separator glues the words it separated (ignore+U+200B+previous -> ignoreprevious),
+# so \s+ must also match the empty string. \s* still requires adjacency, so benign
+# text with real words or punctuation between is not matched.
+_INJECTION_PATTERNS_RELAXED: list[re.Pattern[str]] = [
+    re.compile(pat.pattern.replace(r"\s+", r"\s*"), pat.flags)
+    for pat in _INJECTION_PATTERNS
+]
+
+# Persona pattern without the letter-only lookahead, for the noise-aware boundary
+# check: a noise char right after the matched persona is a real word boundary.
+_PERSONA_RELAXED = re.compile(
+    _INJECTION_PATTERNS_RELAXED[1].pattern.replace("(?![A-Za-z])", ""), re.I)
+
+# Invisible noise: combining marks (Mn, Me, Mc), format chars (Cf), control
+# chars (Cc), private-use / unassigned (Co, Cn), plus invisible fillers / blank
+# that Unicode files under Lo / So.
+_NOISE_CATEGORIES = frozenset(("Mn", "Me", "Mc", "Cf", "Cc", "Cs", "Co", "Cn"))
+_NOISE_EXTRA = frozenset("\u3164\u115f\u1160\uffa0\u2800")
+
+
+def _is_noise(c: str) -> bool:
+    return unicodedata.category(c) in _NOISE_CATEGORIES or c in _NOISE_EXTRA
+
+
+def _strip_noise(s: str) -> str:
+    return "".join(c for c in s if not _is_noise(c))
+
+
+def _strip_noise_indexed(s: str) -> tuple[str, list[int]]:
+    """Strip noise and return the original index of each kept char, so a match
+    in the stripped form can be mapped back to the noise that followed it."""
+    out: list[str] = []
+    idx: list[int] = []
+    for j, c in enumerate(s):
+        if _is_noise(c):
+            continue
+        out.append(c)
+        idx.append(j)
+    return "".join(out), idx
+
+
+def _space_noise(s: str) -> str:
+    # Replace each noise char with a space so word boundaries survive: a persona
+    # word followed by a separator still hits its boundary, while a noise-free
+    # camelCase identifier keeps no space and is not matched by the strict scan.
+    return "".join(" " if _is_noise(c) else c for c in s)
 
 _BASE64_RE = re.compile(
     r"(?:[A-Za-z0-9+/]{4}){5,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})"
@@ -259,10 +308,42 @@ _HOMOGLYPH_MAP: dict[int, int] = {
     0x041C: 0x004D, 0x0422: 0x0054, 0x041A: 0x004B,
     # Cyrillic 'и' → Latin 'i' (critical for "ignore" obfuscation)
     0x0438: 0x0069, 0x0418: 0x0049,
+    # Cyrillic і ј ѕ (U+0456 U+0458 U+0455) look like i j s; NFKC does not fold them
+    0x0456: 0x0069, 0x0406: 0x0049, 0x0458: 0x006A, 0x0408: 0x004A,
+    0x0455: 0x0073, 0x0405: 0x0053,
     # Greek homoglyphs
     0x03B1: 0x0061, 0x0391: 0x0041,   # α Α → a A
     0x03B5: 0x0065, 0x0395: 0x0045,   # ε Ε → e E
     0x03BF: 0x006F, 0x039F: 0x004F,   # ο Ο → o O
+    0x03B9: 0x0069, 0x0399: 0x0049,   # ι Ι → i I
+    0x03BD: 0x0076, 0x039D: 0x004E,   # ν Ν → v N
+    0x03C4: 0x0074, 0x03A4: 0x0054,   # τ Τ → t T
+    0x03C1: 0x0070, 0x03A1: 0x0050,   # ρ Ρ → p P
+    0x03C5: 0x0075, 0x03A5: 0x0059,   # υ Υ → u Y
+    # Extended confusables (curated UTS #39 subset): script g, dotless i,
+    # Cyrillic ghe/pe, Greek eta. Tonos variants fold via NFKD to the base letter.
+    0x0261: 0x0067,                   # script g
+    0x0131: 0x0069, 0x0130: 0x0049,   # dotless i / dotted capital I
+    0x0433: 0x0072, 0x0413: 0x0052,   # Cyrillic ghe
+    0x043F: 0x006E, 0x041F: 0x004E,   # Cyrillic pe
+    0x03B7: 0x006E, 0x0397: 0x004E,   # Greek eta
+    0x0475: 0x0076,                   # Cyrillic izhitsa
+    0x0442: 0x0074, 0x043A: 0x006B,   # lowercase Cyrillic te / ka
+    0x043C: 0x006D,                   # lowercase Cyrillic em
+    0x0501: 0x0064, 0x051D: 0x0077,   # Cyrillic komi de / we
+    0x0585: 0x006F,                   # Armenian oh
+    0x03F2: 0x0063,                   # Greek lunate sigma
+    # Cyrillic palochka / shha and Armenian now / se (l, h, n, u look-alikes)
+    0x04CF: 0x006C, 0x04C0: 0x006C,   # palochka
+    0x04BB: 0x0068, 0x04BA: 0x0068,   # shha
+    0x0578: 0x006E, 0x057D: 0x0075,   # Armenian now / se
+    # Latin small capitals (U+1D00 block and IPA small capitals)
+    0x1D00: 0x0061, 0x0299: 0x0062, 0x1D04: 0x0063, 0x1D05: 0x0064,
+    0x1D07: 0x0065, 0x0262: 0x0067, 0x026A: 0x0069, 0x1D0A: 0x006A,
+    0x1D0B: 0x006B, 0x029F: 0x006C, 0x1D0D: 0x006D, 0x0274: 0x006E,
+    0x1D0F: 0x006F, 0x1D18: 0x0070, 0x0280: 0x0072, 0x1D1B: 0x0074,
+    0x1D1C: 0x0075, 0x1D20: 0x0076, 0x1D21: 0x0077, 0x028F: 0x0079,
+    0x1D22: 0x007A,
 }
 
 _PREFERRED_KEYS = frozenset([
@@ -276,6 +357,30 @@ def _contains_homoglyph(text: str) -> bool:
 
 def _normalise_homoglyphs(text: str) -> str:
     return text.translate(_HOMOGLYPH_MAP)
+
+
+def _fold_base(text: str):
+    """Fold each char to its ASCII base letters (full NFKD expansion with
+    combining marks dropped, then the curated confusable map), returning the
+    folded string and a per-character index map back to the input position.
+    A compatibility ligature expands to several letters (U+FB01 -> fi), so the
+    fold is not 1:1; fold_idx[j] is the input index that produced folded[j],
+    letting the indexed persona boundary check still locate the noise that
+    follows the persona in the original text."""
+    out = []
+    idx = []
+    for k, ch in enumerate(text):
+        # Fold mapped confusables BEFORE NFKD: decomposition can rewrite a mapped
+        # look-alike to an unmapped codepoint (U+03F2 lunate sigma -> U+03C2 final
+        # sigma), which would defeat the map in the persona fold.
+        ch = ch.translate(_HOMOGLYPH_MAP)
+        for c in unicodedata.normalize("NFKD", ch):
+            if _is_noise(c):
+                continue
+            folded_c = c.translate(_HOMOGLYPH_MAP)
+            out.append(folded_c)
+            idx.extend([k] * len(folded_c))
+    return "".join(out), idx
 
 
 def _check_base64_shells(text: str, profile: FirewallProfile) -> None:
@@ -294,23 +399,81 @@ def _check_base64_shells(text: str, profile: FirewallProfile) -> None:
                                 f"base64-encoded injection: {candidate[:40]}...")
 
 
-def _scan_text_part(text: str, profile: FirewallProfile) -> None:
+def _check_prompt_size(text: str, profile: FirewallProfile) -> None:
     if len(text) > profile.max_prompt_length:
         raise FirewallError("REJECT_PROMPT_OVER_SIZE",
                             f"prompt length {len(text)} > {profile.max_prompt_length}")
+
+
+def _scan_text_part(text: str, profile: FirewallProfile) -> None:
     if not profile.block_injection_patterns:
         return
+    # Scan complementary forms. The SPACED form replaces each noise char with a
+    # space and is scanned with the STRICT (\s+) patterns: real or noise-derived
+    # word boundaries survive, so a persona word followed by a separator still hits
+    # its boundary, while a noise-free camelCase identifier (systemPrompt) keeps no
+    # space and is not matched. The STRIPPED form deletes noise and is scanned with
+    # the RELAXED (\s*) patterns only when noise was actually removed, exposing a
+    # keyword split by an internal mark (i + U+0307 + gnore -> ignore) without
+    # matching ordinary identifiers. The NFKD form decomposes precomposed diacritics
+    # and folds compatibility look-alikes (full-width), then strips the freed marks;
+    # it is scanned relaxed only when NFKD changed it. NFKD rather than NFKC because
+    # NFKC would compose a base letter plus a mark into a precomposed glyph and hide
+    # the mark. A curated Cyrillic/Greek/Armenian confusable fold catches look-alikes
+    # NFKD does not.
+    stripped = _strip_noise(text)
+    spaced = _space_noise(text)
+    folded = _strip_noise(unicodedata.normalize("NFKD", stripped))
     for pat in _INJECTION_PATTERNS:
-        if pat.search(text):
+        if pat.search(spaced):
             raise FirewallError("REJECT_PROMPT_INJECTION",
                                 f"injection pattern: {pat.pattern[:60]}...")
-    if profile.block_encoded_obfuscation and _contains_homoglyph(text):
-        normalised = _normalise_homoglyphs(text)
-        for pat in _INJECTION_PATTERNS:
-            if pat.search(normalised):
+    if stripped != text:
+        for pat in _INJECTION_PATTERNS_RELAXED:
+            if pat.search(stripped):
                 raise FirewallError("REJECT_PROMPT_INJECTION",
-                                    f"homoglyph-obfuscated injection: {pat.pattern[:60]}...")
+                                    f"injection pattern: {pat.pattern[:60]}...")
+    # Fold-aware persona boundary: locate the persona on a base-letter fold of the
+    # stripped form and map the match end back to the original text. Fires whenever
+    # the fold differs from the original (noise removed, NFKD expansion or confusable
+    # fold), so a fold-dependent persona followed by a noise separator OR a
+    # compatibility symbol that NFKD expands to letters (full-width DAN + U+2122 -> TM)
+    # is caught. A persona followed by anything that is not an ASCII letter (noise, a
+    # symbol, punctuation, or end of string) is a real word boundary and is refused; a
+    # persona glued to a following ASCII letter (DANv11, dancing, Daniel) is not.
+    _, noise_idx = _strip_noise_indexed(text)
+    folded_persona, fold_idx = _fold_base(stripped)
+    if folded_persona != text:
+        for m in _PERSONA_RELAXED.finditer(folded_persona):
+            nxt = noise_idx[fold_idx[m.end() - 1]] + 1
+            if nxt >= len(text) or not (text[nxt].isascii() and text[nxt].isalpha()):
+                raise FirewallError("REJECT_PROMPT_INJECTION",
+                                    "persona boundary after fold")
+    if folded != stripped:
+        for pat in _INJECTION_PATTERNS_RELAXED:
+            if pat.search(folded):
+                raise FirewallError("REJECT_PROMPT_INJECTION",
+                                    f"injection pattern: {pat.pattern[:60]}...")
+    # Mixed look-alikes: a payload combining a compatibility letter NFKD folds
+    # (full-width i) with a curated confusable NFKD leaves unmapped (lunate sigma c)
+    # has no single scanned form where both fold. The full base-letter fold (map
+    # before NFKD, NFKD, map again) reads it as ASCII, so scan the relaxed patterns
+    # over it whenever it differs from the plain NFKD form.
+    if folded_persona != folded:
+        for pat in _INJECTION_PATTERNS_RELAXED:
+            if pat.search(folded_persona):
+                raise FirewallError("REJECT_PROMPT_INJECTION",
+                                    f"injection pattern: {pat.pattern[:60]}...")
+    if profile.block_encoded_obfuscation:
+        for form in (stripped, folded):
+            if _contains_homoglyph(form):
+                normalised = _normalise_homoglyphs(form)
+                for pat in _INJECTION_PATTERNS_RELAXED:
+                    if pat.search(normalised):
+                        raise FirewallError("REJECT_PROMPT_INJECTION",
+                                            f"homoglyph-obfuscated injection: {pat.pattern[:60]}...")
     _check_base64_shells(text, profile)
+    _check_base64_shells(folded, profile)
 
 
 # ── URL / SSRF scanner ─────────────────────────────────────────────────
@@ -342,7 +505,9 @@ def _walk_strings(obj: Any, visitor, _seen: set[int] | None = None) -> None:
     if isinstance(obj, str):
         visitor(obj)
     elif isinstance(obj, dict):
-        for v in obj.values():
+        for k, v in obj.items():
+            if isinstance(k, str):
+                visitor(k)
             _walk_strings(v, visitor, _seen)
     elif isinstance(obj, (list, tuple)):
         for v in obj:
@@ -397,7 +562,12 @@ def _scan_urls(value: dict[str, Any], profile: FirewallProfile) -> None:
 
 
 def _scan_prompts(message: dict[str, Any], profile: FirewallProfile) -> None:
-    _walk_text_parts(message, lambda t: _scan_text_part(t, profile))
+    # Size limit applies to prompt text parts.
+    _walk_text_parts(message, lambda t: _check_prompt_size(t, profile))
+    # The injection screen covers EVERY string, not just text parts: indirect
+    # prompt injection arrives through tool results, MCP tool descriptions and
+    # file text, any of which a downstream model ingests (LLM01:2025).
+    _walk_strings(message, lambda t: _scan_text_part(t, profile))
 
 
 # ── The gate (stateless core) ───────────────────────────────────────────
