@@ -296,8 +296,12 @@ Part of the AlgoVoi **security** category — [browse the security category](htt
 - [`algovoi-agent-guard`](https://github.com/chopmob-cloud/algovoi-agent-guard): The budget your agent can't raise: human-signed spend mandates with offline-verifiable receipts
 - [`algovoi-agent-guard-ts`](https://github.com/chopmob-cloud/algovoi-agent-guard-ts): The budget your agent can't raise - human-signed spend mandates with offline-verifiable receipts
 - [`algovoi-agent-trust-bench`](https://github.com/chopmob-cloud/algovoi-agent-trust-bench): Open agentic payment security test suite for x402 agents
-- [`algovoi-atb`](https://github.com/chopmob-cloud/algovoi-atb): AlgoVoi Agent Trust Bench client — run your AI agent through 166 adversarial x402 payment profiles and earn a…
+- [`algovoi-atb`](https://github.com/chopmob-cloud/algovoi-atb): AlgoVoi Agent Trust Bench client — run your AI agent through 166 adversarial x402 payment profiles and earn…
 - [`algovoi-consensus-blocklist`](https://github.com/chopmob-cloud/algovoi-consensus-blocklist): 4-of-N on-chain consensus wallet blocklist for Algorand and VOI (algopy ARC-4)
 - [`algovoi-fabric`](https://github.com/chopmob-cloud/algovoi-fabric): Security composition core for agentic commerce
-- [`algovoi-keyhygiene-conformance`](https://github.com/chopmob-cloud/algovoi-keyhygiene-conformance): Signed, cross-language conformance battery for RSA/EC public-key hygiene and primality soundness (the L0 key-soundness…
+- [`algovoi-keyhygiene-conformance`](https://github.com/chopmob-cloud/algovoi-keyhygiene-conformance): Signed, cross-language conformance battery for RSA/EC public-key hygiene and primality soundness…
+- [`algovoi-receipt-sentinel`](https://github.com/chopmob-cloud/algovoi-receipt-sentinel): Tenant-side monitoring layer: sliding-window attack/abuse pattern detection for receipt and webhook verification events
+- [`algovoi-reseal-verify`](https://github.com/chopmob-cloud/algovoi-reseal-verify): Open, offline verifier for AlgoVoi Reseal: check post-quantum attestations and triage classical signatures
+- [`algovoi-secure-hub`](https://github.com/chopmob-cloud/algovoi-secure-hub): Universal substrate-neutral AlgoVoi security and trust hub
+- [`algovoi-verify-it-yourself`](https://github.com/chopmob-cloud/algovoi-verify-it-yourself): Don't trust AlgoVoi, verify us: 5-minute offline
 <!-- related:end -->
