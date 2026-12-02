@@ -1,5 +1,7 @@
 # algovoi-waf
 
+[![PyPI](https://img.shields.io/pypi/v/algovoi-waf?label=PyPI)](https://pypi.org/project/algovoi-waf/) [![Python](https://img.shields.io/pypi/pyversions/algovoi-waf)](https://pypi.org/project/algovoi-waf/)
+
 **A semantic WAF for agentic / e-commerce payments.** A fail-closed A2A
 JSON-RPC gate that sits between the world and an AI agent, immediately before
 canonicalisation in the [Keystone](https://algovoi.com) spine. Pure Python, no
