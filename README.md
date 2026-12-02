@@ -11,7 +11,7 @@ It answers one question for every inbound message: *should this reach the
 agent?* — and refuses with a stable, OWASP-mapped reject code when the answer
 is no.
 
-**Version 0.3.2**
+**Version 0.3.3**
 
 ## Install
 
@@ -287,10 +287,10 @@ python conformance/algovoi_waf_v1/verify.py   # 84/84 (83 vectors + meta)
 
 The stateful controls (rate, concurrency, tenancy, object scope), the ASGI app
 and the published metadata are tested under `tests/` — they are not expressible
-as stateless message vectors. 227 tests:
+as stateless message vectors. 240 tests:
 
 ```bash
-python -m pytest tests -q -m "not substrate"   # 226 passed, 1 deselected
+python -m pytest tests -q -m "not substrate"   # 239 passed, 1 deselected
 python -m pytest tests -q -m substrate         # 1 passed — needs the substrate extra
 ```
 
@@ -301,6 +301,7 @@ python -m pytest tests -q -m substrate         # 1 passed — needs the substrat
 | `tests/test_behaviour.py` | 8 | burst, enumeration, ratio, escalation |
 | `tests/test_concurrency.py` | 1 | per-caller in-flight cap |
 | `tests/test_conformance_pin.py` | 4 | pinned vectors/card match the live policy |
+| `tests/test_hardening_033.py` | 13 | SSRF policy reachability, deep-nesting fail-closed in canonicalisation and the recursive walkers, verifier obfuscation/size/scheme parity (0.3.3 hardening) |
 | `tests/test_object_scope.py` | 25 | object-level authorisation on every bearing method |
 | `tests/test_packaging.py` | 10 | licence, backend floor, version, sdist, README counts, mutation anchors |
 | `tests/test_proxy_controls.py` | 1 | response-id claim-or-mask, owner-only TTL refresh |
@@ -321,13 +322,13 @@ not from the source tree. Every count in them is re-derived by
 
 | Check | Result |
 |---|---|
-| Full suite, optional backend installed | 227 passed, 0 skipped |
-| Portable suite, `-m "not substrate"` | 226 passed, 1 deselected, 0 skipped |
+| Full suite, optional backend installed | 240 passed, 0 skipped |
+| Portable suite, `-m "not substrate"` | 239 passed, 1 deselected, 0 skipped |
 | Independent conformance verifier | 84/84 |
-| Guard mutation matrix | 49 planted mutations, 49 killed, 0 survived |
+| Guard mutation matrix | 52 planted mutations, 52 killed, 0 survived |
 | Clean-room build (`python:3.12-slim`) | wheel + sdist, `twine check` PASSED on both |
-| Sdist's own suite against the installed wheel | 227 passed, 0 skipped |
-| Declared Python floor (`python:3.10-slim`) | 227 passed, 0 skipped |
+| Sdist's own suite against the installed wheel | 240 passed, 0 skipped |
+| Declared Python floor (`python:3.10-slim`) | 240 passed, 0 skipped |
 | Secret scan of the published tree | 0 findings; planted control 1 |
 
 The pinned policy address is
@@ -343,7 +344,7 @@ original bytes and requires the test to pass again:
 
 ```bash
 pip install algovoi-waf pytest
-python conformance/mutations.py    # 49 killed, 0 not killed
+python conformance/mutations.py    # 52 killed, 0 not killed
 ```
 
 It refuses to run when `algovoi_waf` resolves outside site-packages. A source

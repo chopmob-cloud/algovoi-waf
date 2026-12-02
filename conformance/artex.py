@@ -7,7 +7,7 @@ probing. Each step's stop is logged with its reject code and OWASP category.
 
 Run it from a checkout of the repository with the published wheel installed::
 
-    pip install algovoi-waf==0.3.2
+    pip install algovoi-waf==0.3.3
     python conformance/artex.py
 
 The script refuses to run when ``algovoi_waf`` (or the gate, proxy and behaviour submodules)
@@ -35,7 +35,7 @@ from algovoi_waf.proxy import FirewallProxy
 from algovoi_waf.behaviour import ActorRiskTracker, BehaviourPolicy
 
 NOW = int(time.time())
-EXPECTED_VERSION = "0.3.2"
+EXPECTED_VERSION = "0.3.3"
 
 
 def _site_dirs():

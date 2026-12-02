@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "algovoi-waf"
-version = "0.3.2"
+version = "0.3.3"
 description = "Semantic WAF for agentic / e-commerce payments — fail-closed A2A JSON-RPC gate, OWASP-mapped"
 readme = "README.md"
 license = "Apache-2.0"

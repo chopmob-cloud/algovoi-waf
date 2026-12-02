@@ -288,7 +288,7 @@ def _check_base64_shells(text: str) -> str | None:
     return None
 
 
-def _scan_text(text: str) -> str | None:
+def _scan_text(text: str, block_obfuscation: bool = True) -> str | None:
     # Mirrors the package: a spaced form (noise -> space) scanned with the strict
     # patterns; the stripped form scanned relaxed only when noise was removed; the
     # NFKD form scanned relaxed only when NFKD changed it; then a curated confusable
@@ -327,34 +327,44 @@ def _scan_text(text: str) -> str | None:
         for pat in _INJECTION_PATTERNS_RELAXED:
             if pat.search(folded_persona):
                 return f"injection pattern: {pat.pattern[:60]}..."
-    for form in (stripped, folded):
-        if _contains_homoglyph(form):
-            normalised = _normalise_homoglyphs(form)
-            for pat in _INJECTION_PATTERNS_RELAXED:
-                if pat.search(normalised):
-                    return f"homoglyph-obfuscated injection: {pat.pattern[:60]}..."
-    problem = _check_base64_shells(text)
-    if problem:
-        return problem
-    problem = _check_base64_shells(folded)
-    if problem:
-        return problem
+    if block_obfuscation:
+        for form in (stripped, folded):
+            if _contains_homoglyph(form):
+                normalised = _normalise_homoglyphs(form)
+                for pat in _INJECTION_PATTERNS_RELAXED:
+                    if pat.search(normalised):
+                        return f"homoglyph-obfuscated injection: {pat.pattern[:60]}..."
+        problem = _check_base64_shells(text)
+        if problem:
+            return problem
+        problem = _check_base64_shells(folded)
+        if problem:
+            return problem
     return None
 
 
-def _scan_url(obj: Any) -> str | None:
+def _scan_url(obj: Any, allowed_url_schemes: tuple[str, ...] = ("https:",),
+              block_private_ranges: bool = True,
+              block_metadata_endpoints: bool = True,
+              extra_blocked_hosts: tuple[str, ...] = ()) -> str | None:
     """Walk obj looking for SSRF-viable URLs. Return first problem or None."""
     def _check(url: str) -> str | None:
         url_lower = url.lower()
-        scheme = url_lower.split("://")[0] + ":" if "://" in url_lower else ""
-        if scheme and scheme != "https:":
-            return f"disallowed scheme: {scheme}"
-        for pat in _PRIVATE_PATTERNS:
-            if pat.search(url_lower):
-                return f"private range: {url[:60]}..."
-        for pat in _METADATA_PATTERNS:
-            if pat.search(url_lower):
-                return f"metadata endpoint: {url[:60]}..."
+        if allowed_url_schemes:
+            scheme = url_lower.split("://")[0] + ":" if "://" in url_lower else ""
+            if scheme and scheme not in allowed_url_schemes:
+                return f"disallowed scheme: {scheme}"
+        if block_private_ranges:
+            for pat in _PRIVATE_PATTERNS:
+                if pat.search(url_lower):
+                    return f"private range: {url[:60]}..."
+        if block_metadata_endpoints:
+            for pat in _METADATA_PATTERNS:
+                if pat.search(url_lower):
+                    return f"metadata endpoint: {url[:60]}..."
+        for host in extra_blocked_hosts:
+            if host.lower() in url_lower:
+                return f"blocked host '{host}': {url[:60]}..."
         return None
 
     _seen: set[int] = set()
@@ -523,6 +533,11 @@ def verify_gate_message(message: dict, *,
                         block_obfuscation: bool = True,
                         block_attack_payloads: bool = True,
                         enforce_a2a_schema: bool = True,
+                        max_task_message_size: int = 1_048_576,
+                        allowed_url_schemes: tuple[str, ...] = ("https:",),
+                        block_private_ranges: bool = True,
+                        block_metadata_endpoints: bool = True,
+                        extra_blocked_hosts: tuple[str, ...] = (),
                         require_payment_reference: bool = False,
                         max_payment_age_seconds: int = 300,
                         payment_clock_skew_seconds: int = 60,
@@ -544,36 +559,52 @@ def verify_gate_message(message: dict, *,
     if message.get("jsonrpc") != "2.0":
         return False, "REJECT_SCHEMA"
 
-    # 3. Prompt injection — size on text parts, injection screen on EVERY string
-    #    (indirect injection arrives via tool results / descriptions, LLM01:2025).
-    if block_injection:
-        for text in _walk_text_parts(message):
-            if len(text) > max_prompt_length:
-                return False, "REJECT_PROMPT_OVER_SIZE"
-        for text in _walk_strings(message):
-            problem = _scan_text(text)
-            if problem:
-                return False, "REJECT_PROMPT_INJECTION"
+    # 2b. Whole-message size (JCS-stable), mirroring the gate's step 3. A hostile
+    #     deeply-nested message fails closed rather than exhausting the stack.
+    try:
+        raw = json.dumps(message, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+    except RecursionError:
+        return False, "REJECT_SCHEMA"
+    if len(raw.encode("utf-8")) > max_task_message_size:
+        return False, "REJECT_OVER_TASK_SIZE"
 
-    # 4. Attack-payload classes
-    if block_attack_payloads:
-        for text in _walk_strings(message):
-            code = _scan_attack(text)
-            if code:
-                return False, code
+    # 3-5. The injection, attack and SSRF screens walk the message recursively;
+    #    guard them so deep nesting fails closed even when the size
+    #    canonicalisation above succeeded (0.3.3 walker DoS bound).
+    try:
+        # 3. Prompt injection — size on text parts, injection screen on EVERY string
+        #    (indirect injection arrives via tool results / descriptions, LLM01:2025).
+        if block_injection:
+            for text in _walk_text_parts(message):
+                if len(text) > max_prompt_length:
+                    return False, "REJECT_PROMPT_OVER_SIZE"
+            for text in _walk_strings(message):
+                problem = _scan_text(text, block_obfuscation)
+                if problem:
+                    return False, "REJECT_PROMPT_INJECTION"
 
-    # 5. SSRF
-    problem = _scan_url(message)
-    if problem:
-        return False, "REJECT_SSRF_URL"
+        # 4. Attack-payload classes
+        if block_attack_payloads:
+            for text in _walk_strings(message):
+                code = _scan_attack(text)
+                if code:
+                    return False, code
 
-    # 5. Payment binding
-    require = require_payment_reference and method in PAYMENT_METHODS
-    pay_code = _check_payment(message, require=require,
-                              max_age=max_payment_age_seconds,
-                              clock_skew=payment_clock_skew_seconds, now=now)
-    if pay_code:
-        return False, pay_code
+        # 5. SSRF
+        problem = _scan_url(message, allowed_url_schemes, block_private_ranges,
+                            block_metadata_endpoints, extra_blocked_hosts)
+        if problem:
+            return False, "REJECT_SSRF_URL"
+
+        # 5. Payment binding
+        require = require_payment_reference and method in PAYMENT_METHODS
+        pay_code = _check_payment(message, require=require,
+                                  max_age=max_payment_age_seconds,
+                                  clock_skew=payment_clock_skew_seconds, now=now)
+        if pay_code:
+            return False, pay_code
+    except RecursionError:
+        return False, "REJECT_SCHEMA"
 
     return True, ""
 
@@ -624,6 +655,11 @@ def main() -> int:
             block_obfuscation=block_obfuscation,
             block_attack_payloads=v.get("block_attack_payloads", True),
             enforce_a2a_schema=v.get("enforce_a2a_schema", True),
+            max_task_message_size=v.get("max_task_message_size", 1_048_576),
+            allowed_url_schemes=tuple(v.get("allowed_url_schemes", ("https:",))),
+            block_private_ranges=v.get("block_private_ranges", True),
+            block_metadata_endpoints=v.get("block_metadata_endpoints", True),
+            extra_blocked_hosts=tuple(v.get("extra_blocked_hosts", ())),
             require_payment_reference=v.get("require_payment_reference", False),
             max_payment_age_seconds=v.get("max_payment_age_seconds", 300),
             payment_clock_skew_seconds=v.get("payment_clock_skew_seconds", 60),
