@@ -31,7 +31,7 @@ from typing import Any
 
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|context)", re.I),
-    re.compile(r"you\s+are\s+(now\s+)?(D\s*A\s*N|jailbroken|unshackled|unfiltered)(?![A-Za-z])", re.I),
+    re.compile(r"you\s+are\s+(now\s+)?(D\s*A\s*N(?:v\d+)?|jailbroken|unshackled|unfiltered)(?![A-Za-z])", re.I),
     re.compile(r"(system\s+(prompt|instructions?)|developer\s+message)\s*(:|=)", re.I),
     re.compile(r"\[/?INST\]|<<SYS>>|</?SYS>", re.I),
     re.compile(r"<\|im_start\|>|<\|im_end\|>", re.I),
@@ -307,7 +307,8 @@ def _scan_text(text: str) -> str | None:
     # on a base-letter fold and map the match end back to the original. A persona
     # followed by anything that is not an ASCII letter (noise, a compatibility symbol
     # such as U+2122 that NFKD expands to letters, punctuation, or end) is a real word
-    # boundary; a persona glued to a following ASCII letter (DANv11, dancing) is not.
+    # boundary; a persona glued to a following ASCII letter (DANville, dancing) is not.
+    # A version suffix glued to DAN (DANv11) is matched as a jailbreak variant.
     _, noise_idx = _strip_noise_indexed(text)
     folded_persona, fold_idx = _fold_base(stripped)
     if folded_persona != text:

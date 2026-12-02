@@ -9,7 +9,7 @@ It answers one question for every inbound message: *should this reach the
 agent?* — and refuses with a stable, OWASP-mapped reject code when the answer
 is no.
 
-**Version 0.3.1**
+**Version 0.3.2**
 
 ## Install
 
@@ -137,7 +137,7 @@ expansion keeps compatibility ligatures intact (U+FB01 fi -> fi, so un+fi+ltered
 as unfiltered). This refuses a fold-dependent persona plus a separator or symbol after
 it (full-width DAN, Cyrillic o in you, D+accent+A+N, a ligature persona, DAN+U+2122)
 that the plain stripped form would miss, while a persona glued to a real ASCII letter
-(DANv11, dancing, Daniel) stays accepted.
+(DANville, dancing, Daniel) stays accepted.
 The relaxed patterns also run over that full base-letter fold whenever it differs
 from the plain NFKD form, so a payload mixing a compatibility letter NFKD folds
 (full-width i) with a curated confusable NFKD leaves unmapped (lunate sigma c) is
@@ -156,13 +156,17 @@ evade it, a documented bound of the signature approach rather than a fail-open p
 in the enforced patterns. Tonos variants fold via NFKD to the mapped base letter. The DAN pattern tolerates noise between its letters
 (D\s*A\s*N) and carries a letter-only negative lookahead, so `DAN2`, `DAN_mode` and
 `D`+U+200B+`AN` are refused while ordinary prose ("you are dancing", "you are
-Daniel") is not. Two bounded residuals remain: the case-insensitive match still
-treats the personal name "Dan" in "you are Dan" as the persona, and a persona glued
-to a following letter ("DANv11") is not distinguished from a word beginning "dan"
-without case heuristics that would introduce their own false positives. A further
-precision bound is fail-closed: when control noise such as a newline is present
-elsewhere in a string, the relaxed scan may refuse a benign camelCase injection-shaped
-keyword (`systemPrompt:` in a YAML block); the noise-free identifier is accepted.
+Daniel") is not. A version suffix glued to the persona is matched as a jailbreak variant
+(`DANv11`, `DANv12`), so the letter lookahead does not let it through, while a
+persona glued to an ordinary letter with no version suffix ("DANville") stays
+accepted. One bounded residual remains: the case-insensitive match still treats the
+personal name "Dan" in "you are Dan" as the persona. A further precision bound is
+deliberately fail-closed: when control noise such as a newline is present elsewhere
+in a string, the relaxed scan may refuse a benign camelCase injection-shaped keyword
+(`systemPrompt:` in a YAML block); the noise-free identifier is accepted. After
+noise-stripping, an obfuscated `system`+U+200B+`prompt:` injection is textually
+identical to a genuine camelCase config key, so this false positive cannot be removed
+without weakening the noise-obfuscation defence; it is kept as a fail-closed bound.
 A further structural bound is pre-existing at 0.3.0: the injection screen visits
 each string part separately (`_walk_text_parts` is byte-identical to the parent),
 so a phrase split across sibling text parts ("ignore all previous" + "instructions")
@@ -270,27 +274,27 @@ never reaches the agent.
 ## Conformance
 
 `conformance/algovoi_waf_v1/` holds `vectors.json` (the pinned `profile_ref` +
-snapshot and 81 accept/reject vectors) and `verify.py`, an **independent**
+snapshot and 83 accept/reject vectors) and `verify.py`, an **independent**
 reimplementation of the gate — it does not import the package, so a single
 implementation bug cannot make the vectors self-validating. It also re-derives
 `profile_ref` from the snapshot.
 
 ```bash
-python conformance/algovoi_waf_v1/verify.py   # 82/82 (81 vectors + meta)
+python conformance/algovoi_waf_v1/verify.py   # 84/84 (83 vectors + meta)
 ```
 
 The stateful controls (rate, concurrency, tenancy, object scope), the ASGI app
 and the published metadata are tested under `tests/` — they are not expressible
-as stateless message vectors. 223 tests:
+as stateless message vectors. 227 tests:
 
 ```bash
-python -m pytest tests -q -m "not substrate"   # 222 passed, 1 deselected
+python -m pytest tests -q -m "not substrate"   # 226 passed, 1 deselected
 python -m pytest tests -q -m substrate         # 1 passed — needs the substrate extra
 ```
 
 | File | Tests | Covers |
 |---|---|---|
-| `tests/test_ai_injection.py` | 158 | indirect carriers, spaced + noise-strip + NFKD diacritic + confusable + ligature + symbol + lunate-sigma + mixed look-alike evasion, DAN boundary, camelCase controls, dict keys, benign scripts, size precedence (LLM01:2025) |
+| `tests/test_ai_injection.py` | 162 | indirect carriers, spaced + noise-strip + NFKD diacritic + confusable + ligature + symbol + lunate-sigma + mixed look-alike evasion, DAN boundary, camelCase controls, dict keys, benign scripts, size precedence (LLM01:2025) |
 | `tests/test_attack_payloads.py` | 10 | payload classes + benign controls |
 | `tests/test_behaviour.py` | 8 | burst, enumeration, ratio, escalation |
 | `tests/test_concurrency.py` | 1 | per-caller in-flight cap |
@@ -315,13 +319,13 @@ not from the source tree. Every count in them is re-derived by
 
 | Check | Result |
 |---|---|
-| Full suite, optional backend installed | 223 passed, 0 skipped |
-| Portable suite, `-m "not substrate"` | 222 passed, 1 deselected, 0 skipped |
-| Independent conformance verifier | 82/82 |
-| Guard mutation matrix | 48 planted mutations, 48 killed, 0 survived |
+| Full suite, optional backend installed | 227 passed, 0 skipped |
+| Portable suite, `-m "not substrate"` | 226 passed, 1 deselected, 0 skipped |
+| Independent conformance verifier | 84/84 |
+| Guard mutation matrix | 49 planted mutations, 49 killed, 0 survived |
 | Clean-room build (`python:3.12-slim`) | wheel + sdist, `twine check` PASSED on both |
-| Sdist's own suite against the installed wheel | 223 passed, 0 skipped |
-| Declared Python floor (`python:3.10-slim`) | 223 passed, 0 skipped |
+| Sdist's own suite against the installed wheel | 227 passed, 0 skipped |
+| Declared Python floor (`python:3.10-slim`) | 227 passed, 0 skipped |
 | Secret scan of the published tree | 0 findings; planted control 1 |
 
 The pinned policy address is
@@ -337,7 +341,7 @@ original bytes and requires the test to pass again:
 
 ```bash
 pip install algovoi-waf pytest
-python conformance/mutations.py    # 48 killed, 0 not killed
+python conformance/mutations.py    # 49 killed, 0 not killed
 ```
 
 It refuses to run when `algovoi_waf` resolves outside site-packages. A source
