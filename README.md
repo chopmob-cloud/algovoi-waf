@@ -300,8 +300,4 @@ Part of the AlgoVoi **security** category — [browse the security category](htt
 - [`algovoi-consensus-blocklist`](https://github.com/chopmob-cloud/algovoi-consensus-blocklist): 4-of-N on-chain consensus wallet blocklist for Algorand and VOI (algopy ARC-4)
 - [`algovoi-fabric`](https://github.com/chopmob-cloud/algovoi-fabric): Security composition core for agentic commerce
 - [`algovoi-keyhygiene-conformance`](https://github.com/chopmob-cloud/algovoi-keyhygiene-conformance): Signed, cross-language conformance battery for RSA/EC public-key hygiene and primality soundness…
-- [`algovoi-receipt-sentinel`](https://github.com/chopmob-cloud/algovoi-receipt-sentinel): Tenant-side monitoring layer: sliding-window attack/abuse pattern detection for receipt and webhook verification events
-- [`algovoi-reseal-verify`](https://github.com/chopmob-cloud/algovoi-reseal-verify): Open, offline verifier for AlgoVoi Reseal: check post-quantum attestations and triage classical signatures
-- [`algovoi-secure-hub`](https://github.com/chopmob-cloud/algovoi-secure-hub): Universal substrate-neutral AlgoVoi security and trust hub
-- [`algovoi-verify-it-yourself`](https://github.com/chopmob-cloud/algovoi-verify-it-yourself): Don't trust AlgoVoi, verify us: 5-minute offline
 <!-- related:end -->
