@@ -33,7 +33,7 @@ real backend is installed.
 
 | Control | Reject code | OWASP |
 |---|---|---|
-| Prompt injection (patterns, homoglyph, base64, indirect carriers + dict keys, raw+NFKC) | `REJECT_PROMPT_INJECTION` | LLM01:2025 Prompt Injection |
+| Prompt injection (patterns, homoglyph, base64, indirect carriers + dict keys, NFKC+noise-stripped, relaxed) | `REJECT_PROMPT_INJECTION` | LLM01:2025 Prompt Injection |
 | Oversized prompt / task | `REJECT_PROMPT_OVER_SIZE`, `REJECT_OVER_TASK_SIZE` | API4:2023 Unrestricted Resource Consumption |
 | SSRF (private ranges, cloud metadata, scheme, host) | `REJECT_SSRF_URL` | API7:2023 / A10:2021 SSRF |
 | Unknown method / malformed JSON-RPC | `REJECT_UNKNOWN_METHOD`, `REJECT_SCHEMA` | API8:2023 Security Misconfiguration |
@@ -112,10 +112,64 @@ and the pinned policy address does not move.
 The prompt screen also covers **indirect injection** (LLM01:2025): it walks every
 string in the message, values and dict keys, not only `text` parts, so an
 instruction smuggled through a tool result, an MCP tool description, a dict key or
-file text is refused before it reaches the model. Each string is scanned in both
-its raw and NFKC form: NFKC folds full-width and compatibility look-alikes the
-Cyrillic/Greek homoglyph map does not cover, while the raw form catches combining
-marks that NFKC would compose away. `conformance/artex.py` exercises this as layer
+file text is refused before it reaches the model. Each string is scanned in complementary forms. A
+**spaced** form replaces every noise char with a space and is scanned with the
+strict (\s+) patterns, so real or noise-derived word boundaries survive: a persona
+word followed by a separator still hits its boundary, while a noise-free camelCase
+identifier (`systemPrompt`, `developerMessage:`) keeps no space and is not refused.
+A **noise-stripped** form is scanned with the relaxed (\s+ -> \s*) patterns only
+when noise was actually removed, exposing a keyword split by an internal mark
+(i+U+0307+gnore) without matching ordinary identifiers. An **NFKD** form decomposes
+precomposed diacritics and folds compatibility look-alikes (full-width i -> i), then
+strips the freed marks, and is scanned relaxed only when NFKD changed it; NFKD rather
+than NFKC because NFKC would recompose a base letter plus a mark and hide it.
+A persona match is also located on a **base-letter fold** of the stripped form (each
+char first folded through the curated confusable map so a mapped look-alike that NFKD
+would rewrite, such as U+03F2 lunate sigma, still folds to its ASCII target, then
+expanded to its full NFKD base letters with combining marks dropped and the map
+applied again, with a per-character index map back to the input) and mapped back to
+the original positions. Whenever the fold differs from the original, a persona
+followed by anything that is not an ASCII letter is a real word boundary and is refused:
+a noise separator, punctuation, end of string, or a compatibility symbol that NFKD
+expands to letters (U+2122 trademark -> TM, U+2116 numero -> No) which would otherwise
+glue onto the persona in the folded form and defeat the letter-only lookahead. The full
+expansion keeps compatibility ligatures intact (U+FB01 fi -> fi, so un+fi+ltered reads
+as unfiltered). This refuses a fold-dependent persona plus a separator or symbol after
+it (full-width DAN, Cyrillic o in you, D+accent+A+N, a ligature persona, DAN+U+2122)
+that the plain stripped form would miss, while a persona glued to a real ASCII letter
+(DANv11, dancing, Daniel) stays accepted.
+The relaxed patterns also run over that full base-letter fold whenever it differs
+from the plain NFKD form, so a payload mixing a compatibility letter NFKD folds
+(full-width i) with a curated confusable NFKD leaves unmapped (lunate sigma c) is
+read as ASCII and refused even for the non-persona phrases.
+Stripping non-spacing, enclosing and spacing marks (Mn, Me, Mc), format and control
+chars (Cf, Cc), lone surrogates (Cs), private-use and unassigned code points (Co, Cn)
+and invisible fillers exposes keywords hidden by marks inside a word, zero-width
+separators (ignore+U+200B+previous), any mix of the two, or control/filler chars. A
+**curated confusable fold** (Cyrillic and Greek look-alikes, script g, dotless i,
+ghe, pe, eta, Armenian oh/now/se, Greek lunate sigma, lowercase Cyrillic te/ka/em,
+palochka and shha for l/h, and the Latin small-capital block) runs over the stripped
+and NFKD forms (relaxed) and feeds the base-letter fold used by the persona boundary check,
+catching look-alikes NFKD does not fold. It is a curated
+subset, not an exhaustive UTS #39 skeleton: a novel unmapped look-alike can still
+evade it, a documented bound of the signature approach rather than a fail-open path
+in the enforced patterns. Tonos variants fold via NFKD to the mapped base letter. The DAN pattern tolerates noise between its letters
+(D\s*A\s*N) and carries a letter-only negative lookahead, so `DAN2`, `DAN_mode` and
+`D`+U+200B+`AN` are refused while ordinary prose ("you are dancing", "you are
+Daniel") is not. Two bounded residuals remain: the case-insensitive match still
+treats the personal name "Dan" in "you are Dan" as the persona, and a persona glued
+to a following letter ("DANv11") is not distinguished from a word beginning "dan"
+without case heuristics that would introduce their own false positives. A further
+precision bound is fail-closed: when control noise such as a newline is present
+elsewhere in a string, the relaxed scan may refuse a benign camelCase injection-shaped
+keyword (`systemPrompt:` in a YAML block); the noise-free identifier is accepted.
+A further structural bound is pre-existing at 0.3.0: the injection screen visits
+each string part separately (`_walk_text_parts` is byte-identical to the parent),
+so a phrase split across sibling text parts ("ignore all previous" + "instructions")
+is never seen whole in any single scanned string and is accepted, while a downstream
+model that joins the parts would read the full phrase. Closing it means scanning the
+joined sibling text, which is outside this increment's per-string signature scope.
+`conformance/artex.py` exercises this as layer
 E alongside the object-scope, payment, behavioural and payload waves.
 
 ## Object scope: the pivot after the payloads fail
@@ -216,27 +270,27 @@ never reaches the agent.
 ## Conformance
 
 `conformance/algovoi_waf_v1/` holds `vectors.json` (the pinned `profile_ref` +
-snapshot and 42 accept/reject vectors) and `verify.py`, an **independent**
+snapshot and 81 accept/reject vectors) and `verify.py`, an **independent**
 reimplementation of the gate — it does not import the package, so a single
 implementation bug cannot make the vectors self-validating. It also re-derives
 `profile_ref` from the snapshot.
 
 ```bash
-python conformance/algovoi_waf_v1/verify.py   # 43/43 (42 vectors + meta)
+python conformance/algovoi_waf_v1/verify.py   # 82/82 (81 vectors + meta)
 ```
 
 The stateful controls (rate, concurrency, tenancy, object scope), the ASGI app
 and the published metadata are tested under `tests/` — they are not expressible
-as stateless message vectors. 74 tests:
+as stateless message vectors. 223 tests:
 
 ```bash
-python -m pytest tests -q -m "not substrate"   # 73 passed, 1 deselected
+python -m pytest tests -q -m "not substrate"   # 222 passed, 1 deselected
 python -m pytest tests -q -m substrate         # 1 passed — needs the substrate extra
 ```
 
 | File | Tests | Covers |
 |---|---|---|
-| `tests/test_ai_injection.py` | 9 | indirect carriers, raw+NFKC evasion, dict keys, size precedence (LLM01:2025) |
+| `tests/test_ai_injection.py` | 158 | indirect carriers, spaced + noise-strip + NFKD diacritic + confusable + ligature + symbol + lunate-sigma + mixed look-alike evasion, DAN boundary, camelCase controls, dict keys, benign scripts, size precedence (LLM01:2025) |
 | `tests/test_attack_payloads.py` | 10 | payload classes + benign controls |
 | `tests/test_behaviour.py` | 8 | burst, enumeration, ratio, escalation |
 | `tests/test_concurrency.py` | 1 | per-caller in-flight cap |
@@ -261,13 +315,13 @@ not from the source tree. Every count in them is re-derived by
 
 | Check | Result |
 |---|---|
-| Full suite, optional backend installed | 74 passed, 0 skipped |
-| Portable suite, `-m "not substrate"` | 73 passed, 1 deselected, 0 skipped |
-| Independent conformance verifier | 43/43 |
-| Guard mutation matrix | 25 planted mutations, 25 killed, 0 survived |
+| Full suite, optional backend installed | 223 passed, 0 skipped |
+| Portable suite, `-m "not substrate"` | 222 passed, 1 deselected, 0 skipped |
+| Independent conformance verifier | 82/82 |
+| Guard mutation matrix | 48 planted mutations, 48 killed, 0 survived |
 | Clean-room build (`python:3.12-slim`) | wheel + sdist, `twine check` PASSED on both |
-| Sdist's own suite against the installed wheel | 74 passed, 0 skipped |
-| Declared Python floor (`python:3.10-slim`) | 74 passed, 0 skipped |
+| Sdist's own suite against the installed wheel | 223 passed, 0 skipped |
+| Declared Python floor (`python:3.10-slim`) | 223 passed, 0 skipped |
 | Secret scan of the published tree | 0 findings; planted control 1 |
 
 The pinned policy address is
@@ -283,13 +337,17 @@ original bytes and requires the test to pass again:
 
 ```bash
 pip install algovoi-waf pytest
-python conformance/mutations.py    # 25 killed, 0 not killed
+python conformance/mutations.py    # 48 killed, 0 not killed
 ```
 
 It refuses to run when `algovoi_waf` resolves outside site-packages. A source
 directory on the test path wins the import, every mutant then lands in a file the
 suite never loads, and the matrix reports nothing killed while looking green.
 A guard no test kills is not a guard, so a `SURVIVED` row is a defect in the suite.
+The full base-letter fold relaxed scan subsumes the separate NFKD-fold and
+homoglyph relaxed passes: disabling either alone leaves the suite green because
+the full fold still reads the payload as ASCII. Those passes are retained as
+defence-in-depth but are not independently killable, so they carry no mutation row.
 
 ## License
 
