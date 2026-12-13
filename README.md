@@ -11,7 +11,7 @@ It answers one question for every inbound message: *should this reach the
 agent?* — and refuses with a stable, OWASP-mapped reject code when the answer
 is no.
 
-**Version 0.3.3**
+**Version 0.4.0**
 
 ## Install
 
@@ -24,6 +24,13 @@ backend is an extra:
 
 ```bash
 pip install "algovoi-waf[substrate]"
+```
+
+The PQC modules are a separate extra, because they need the FIPS 203/204
+primitives (`ML-DSA-65`, `ML-KEM-768`) that `cryptography>=48` ships:
+
+```bash
+pip install "algovoi-waf[pqc]"
 ```
 
 Without it the package uses a standard-library fallback that produces
@@ -226,6 +233,41 @@ then refuses continuations rather than assuming they are innocent — the
 fail-closed direction. Deployments that need cross-instance continuity should
 inject a shared store into `FirewallProxy(task_store=...)`.
 
+## The PQC layer
+
+The `pqc` extra adds hybrid post-quantum enforcement beside the classical
+gate. Every capability composes with the module it extends, and every
+decision stays verifiable offline:
+
+- `keys.py` — epoch-bound key loading: Ed25519 + ML-DSA-65 + ML-KEM-768
+  derived from `(master_seed, habitat, era)` with HKDF-SHA-256. A key
+  derived for era N cannot sign in era M, because the era is in the context
+  string.
+- `pqc_decision.py` — hybrid-signed decision receipts: every allow or deny
+  is signed twice, Ed25519 + ML-DSA-65 over the same context-bound message,
+  and verification is AND. Receipts are epoch- and habitat-bound and
+  verifiable offline.
+- `pqc_payment.py` — ML-KEM-768 payment encapsulation: the payment
+  reference is encrypted to the caller's KEM key (AES-256-GCM under the
+  derived secret), so a logged or intercepted reference is useless without
+  the caller's private key. Composes with `check_payment` before
+  encapsulation.
+- `pqc_behaviour.py` — certificate-gated behavioural scoring: a rejected
+  request is scored only when the caller presents a valid Bubble
+  certificate whose epoch covers now and whose habitat matches the profile.
+  A caller without a valid certificate is rejected outright, never silently
+  scored.
+- `pqc_scope.py` — PQC object scope: the caller must present a valid BubCert
+  chain, habitat-bound and epoch-current, verified with Bubble's
+  `verify_chain` primitive.
+- `pqc_profile.py` — PQC-extended profile: chain habitat binding, hybrid
+  signing keys, the KEM key, the Bubble CA trust anchor, the epoch source
+  and an optional SCITT transparency backend, all inside the
+  content-addressed `profile_ref`.
+- `pqc_proxy.py` — transparent proxy with receipts: wraps `FirewallProxy`,
+  so every decision produces a hybrid-signed receipt and, when transparency
+  is required, a SCITT-backed audit record.
+
 ## Layers
 
 - `gate.py` — the **stateless** core (`gate_message`). No I/O, no identity, no
@@ -287,10 +329,10 @@ python conformance/algovoi_waf_v1/verify.py   # 84/84 (83 vectors + meta)
 
 The stateful controls (rate, concurrency, tenancy, object scope), the ASGI app
 and the published metadata are tested under `tests/` — they are not expressible
-as stateless message vectors. 240 tests:
+as stateless message vectors. 312 tests:
 
 ```bash
-python -m pytest tests -q -m "not substrate"   # 239 passed, 1 deselected
+python -m pytest tests -q -m "not substrate"   # 311 passed, 1 deselected
 python -m pytest tests -q -m substrate         # 1 passed — needs the substrate extra
 ```
 
@@ -304,6 +346,9 @@ python -m pytest tests -q -m substrate         # 1 passed — needs the substrat
 | `tests/test_hardening_033.py` | 13 | SSRF policy reachability, deep-nesting fail-closed in canonicalisation and the recursive walkers, verifier obfuscation/size/scheme parity (0.3.3 hardening) |
 | `tests/test_object_scope.py` | 25 | object-level authorisation on every bearing method |
 | `tests/test_packaging.py` | 10 | licence, backend floor, version, sdist, README counts, mutation anchors |
+| `tests/test_pqc_modules.py` | 34 | keys derivation, dual-signature receipts, AEAD payment refs, cert gating, transparent proxy |
+| `tests/test_pqc_profile.py` | 28 | PQC profile validation, snapshot fields, fingerprints, profile_ref binding |
+| `tests/test_pqc_scope.py` | 10 | habitat + subject binding, fail-closed paths, PQC-unavailable refusal |
 | `tests/test_proxy_controls.py` | 1 | response-id claim-or-mask, owner-only TTL refresh |
 | `tests/test_serve.py` | 1 | discovery + health + gate + forward |
 | `tests/test_ssrf_resolver.py` | 2 | resolved-address SSRF refusal |
@@ -322,13 +367,13 @@ not from the source tree. Every count in them is re-derived by
 
 | Check | Result |
 |---|---|
-| Full suite, optional backend installed | 240 passed, 0 skipped |
-| Portable suite, `-m "not substrate"` | 239 passed, 1 deselected, 0 skipped |
+| Full suite, optional backend installed | 312 passed, 0 skipped |
+| Portable suite, `-m "not substrate"` | 311 passed, 1 deselected, 0 skipped |
 | Independent conformance verifier | 84/84 |
 | Guard mutation matrix | 52 planted mutations, 52 killed, 0 survived |
 | Clean-room build (`python:3.12-slim`) | wheel + sdist, `twine check` PASSED on both |
-| Sdist's own suite against the installed wheel | 240 passed, 0 skipped |
-| Declared Python floor (`python:3.10-slim`) | 240 passed, 0 skipped |
+| Sdist's own suite against the installed wheel | 312 passed, 0 skipped |
+| Declared Python floor (`python:3.10-slim`) | 312 passed, 0 skipped |
 | Secret scan of the published tree | 0 findings; planted control 1 |
 
 The pinned policy address is
