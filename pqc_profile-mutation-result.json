@@ -1,0 +1,160 @@
+{
+  "module": "pqc_profile",
+  "mutants": 21,
+  "tested": 21,
+  "killed": 21,
+  "survived": 0,
+  "unproven": 0,
+  "errors": 0,
+  "score": 100.0,
+  "results": [
+    {
+      "id": "PQC01_I10_IMPORT_BUBBLE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_pqc_available_flag"
+      ]
+    },
+    {
+      "id": "PQC02_I10_IMPORT_KEM",
+      "verdict": "KILLED",
+      "tests": [
+        "test_pqc_available_flag"
+      ]
+    },
+    {
+      "id": "PQC03_I10_CONSTRUCTION",
+      "verdict": "KILLED",
+      "tests": [
+        "test_pqc_refuses_when_unavailable",
+        "test_pqc_available_flag"
+      ]
+    },
+    {
+      "id": "PQC04_HABITAT_LEN",
+      "verdict": "KILLED",
+      "tests": [
+        "test_validates_habitat_length"
+      ]
+    },
+    {
+      "id": "PQC05_HABITAT_TYPE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_validates_habitat_type"
+      ]
+    },
+    {
+      "id": "PQC06_MAX_POLICY_AGE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_validates_max_policy_age_eras"
+      ]
+    },
+    {
+      "id": "PQC07_SIGNING_KEY_REQUIRED",
+      "verdict": "KILLED",
+      "tests": [
+        "test_requires_at_least_one_signing_key"
+      ]
+    },
+    {
+      "id": "PQC08_TRANSPARENCY_BACKEND",
+      "verdict": "KILLED",
+      "tests": [
+        "test_requires_transparency_backend_when_enabled"
+      ]
+    },
+    {
+      "id": "PQC09_SNAPSHOT_HABITAT",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_includes_habitat_hex"
+      ]
+    },
+    {
+      "id": "PQC10_SNAPSHOT_CA_DIGEST",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_includes_ca_trust_anchor_digest"
+      ]
+    },
+    {
+      "id": "PQC11_SNAPSHOT_ML_DSA_FP",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_fingerprint_exact_values"
+      ]
+    },
+    {
+      "id": "PQC12_SNAPSHOT_ED25519_FP",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_fingerprint_exact_values"
+      ]
+    },
+    {
+      "id": "PQC13_SNAPSHOT_KEM_FP",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_kem_fingerprint_exact_value"
+      ]
+    },
+    {
+      "id": "PQC14_SNAPSHOT_TRANSPARENCY",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_includes_transparency_config"
+      ]
+    },
+    {
+      "id": "PQC15_SNAPSHOT_MAX_AGE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_includes_max_policy_age_eras"
+      ]
+    },
+    {
+      "id": "PQC16_ML_DSA_FP_TRUNC",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_fingerprint_exact_values"
+      ]
+    },
+    {
+      "id": "PQC17_ED25519_FP_TRUNC",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_fingerprint_exact_values"
+      ]
+    },
+    {
+      "id": "PQC18_KEM_FP_TRUNC",
+      "verdict": "KILLED",
+      "tests": [
+        "test_snapshot_kem_fingerprint_exact_value"
+      ]
+    },
+    {
+      "id": "PQC19_CLASSICAL_PK_NONE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_classical_public_key_returns_none_when_not_set"
+      ]
+    },
+    {
+      "id": "PQC20_PQC_PK_NONE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_pqc_public_key_returns_none_when_not_set"
+      ]
+    },
+    {
+      "id": "PQC21_DEFAULT_PROFILE",
+      "verdict": "KILLED",
+      "tests": [
+        "test_has_test_defaults"
+      ]
+    }
+  ]
+}

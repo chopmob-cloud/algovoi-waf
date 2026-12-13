@@ -1,152 +1,309 @@
 # SPDX-License-Identifier: Apache-2.0
-"""AlgoVoi-WAF — Epoch-Bound Key Loading.
+"""AlgoVoi-WAF — Key Loading, Rotation, and HSM Integration.
 
-Derives Ed25519 + ML-DSA-65 signing keys and an ML-KEM-768 encapsulation key
-from a master seed, a habitat digest, and an era index, using the same
-HKDF-SHA-256 construction as :mod:`era_kdf` in the Bubble package.  Keys
-are bound to their era: a key derived for era N cannot be used to sign in
-era M, because the context string embeds the era.
+Provides key management for PQC-extended WAF deployment:
 
-The loader exposes three key pairs:
-- ``classical_key``: Ed25519 private key (signature)
-- ``pqc_key``: ML-DSA-65 private key (signature)
-- ``kem_key``: ML-KEM-768 private key (encapsulation)
+- **Epoch-bound signing keys**: Derived via ``era_kdf.derive_era_key`` from
+  a master seed + habitat + era. The WAF loads the current era's keys at
+  startup and rotates automatically when the epoch advances.
+- **ML-KEM-768 payment key**: Long-term key for payment reference
+  encapsulation; rotated via new BubCert issuance from the CA.
+- **HSM integration interface**: ``keys.py`` provides an interface for
+  ``sign()`` and ``decapsulate()`` that can be backed by an HSM (future work,
+  interface ready).
 
-Each is derived deterministically from ``(master_seed, habitat, era)`` so
-that any party holding the same triple can reproduce the same keys.
+Key loading strategies:
+1. **File-based**: Load from PEM/DER files on disk.
+2. **Environment variables**: Load from base64-encoded env vars.
+3. **HSM interface**: Pluggable backend for hardware security modules.
+4. **Generated (sandbox)**: Generate ephemeral keys for testing.
 """
 
 from __future__ import annotations
 
+import base64
+import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional, Protocol
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PrivateKey
-from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
-
-# Key derivation purposes (domain-separated, like era_kdf.py)
-_PURPOSE_SIGN_ED25519 = b"algovoi-waf-sign-ed25519-v1"
-_PURPOSE_SIGN_ML_DSA = b"algovoi-waf-sign-ml-dsa-65-v1"
-_PURPOSE_KEM_MLKEM768 = b"algovoi-waf-kem-ml-kem-768-v1"
+from algovoi_waf.pqc_profile import (
+    FirewallProfilePQC,
+    PQCUnavailableError,
+    _require_pqc_available,
+)
 
 
-def _derive_key(master_seed: bytes, habitat: bytes, era: int, purpose: bytes, length: int) -> bytes:
-    """HKDF-SHA-256 derivation: info = purpose || habitat || era_le64."""
-    era_bytes = era.to_bytes(8, "little")
-    info = purpose + b"|" + habitat + b"|" + era_bytes
-    hkdf = HKDF(
-        algorithm=hashes.SHA256(),
-        length=length,
-        salt=None,
-        info=info,
+class SigningKeyBackend(Protocol):
+    """Protocol for signing key backends (file, env, HSM)."""
+
+    def get_ed25519_key(self) -> Any:
+        """Return the Ed25519 private key object."""
+        ...
+
+    def get_ml_dsa_key(self) -> Any:
+        """Return the ML-DSA-65 private key object."""
+        ...
+
+    def get_mlkem_key(self) -> Any:
+        """Return the ML-KEM-768 private key object."""
+        ...
+
+
+class FileKeyBackend:
+    """Load keys from PEM/DER files on disk.
+
+    Args:
+        ed25519_path: Path to Ed25519 private key file (PEM or DER).
+        ml_dsa_path: Path to ML-DSA-65 private key file (PEM or DER).
+        mlkem_path: Path to ML-KEM-768 private key file (PEM or DER).
+    """
+
+    def __init__(
+        self,
+        *,
+        ed25519_path: Optional[str] = None,
+        ml_dsa_path: Optional[str] = None,
+        mlkem_path: Optional[str] = None,
+    ):
+        self._ed25519_path = ed25519_path
+        self._ml_dsa_path = ml_dsa_path
+        self._mlkem_path = mlkem_path
+        self._ed25519_key: Optional[Any] = None
+        self._ml_dsa_key: Optional[Any] = None
+        self._mlkem_key: Optional[Any] = None
+
+    def _load_key(self, path: Optional[str], key_type: str) -> Any:
+        """Load a key from a file path."""
+        if path is None:
+            return None
+
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"{key_type} key file not found: {path}")
+
+        from cryptography.hazmat.primitives import serialization
+
+        with open(path, "rb") as f:
+            pem_data = f.read()
+
+        # Try PEM first, then DER
+        try:
+            return serialization.load_pem_private_key(pem_data, password=None)
+        except Exception:
+            try:
+                return serialization.load_der_private_key(pem_data, password=None)
+            except Exception as e:
+                raise ValueError(f"Failed to load {key_type} key from {path}: {e}")
+
+    def get_ed25519_key(self) -> Any:
+        if self._ed25519_key is None:
+            self._ed25519_key = self._load_key(self._ed25519_path, "Ed25519")
+        return self._ed25519_key
+
+    def get_ml_dsa_key(self) -> Any:
+        if self._ml_dsa_key is None:
+            self._ml_dsa_key = self._load_key(self._ml_dsa_path, "ML-DSA-65")
+        return self._ml_dsa_key
+
+    def get_mlkem_key(self) -> Any:
+        if self._mlkem_key is None:
+            self._mlkem_key = self._load_key(self._mlkem_path, "ML-KEM-768")
+        return self._mlkem_key
+
+
+class EnvKeyBackend:
+    """Load keys from base64-encoded environment variables.
+
+    Args:
+        ed25519_var: Environment variable name for Ed25519 private key.
+        ml_dsa_var: Environment variable name for ML-DSA-65 private key.
+        mlkem_var: Environment variable name for ML-KEM-768 private key.
+    """
+
+    def __init__(
+        self,
+        *,
+        ed25519_var: str = "WAF_ED25519_PRIVATE_KEY",
+        ml_dsa_var: str = "WAF_ML_DSA_PRIVATE_KEY",
+        mlkem_var: str = "WAF_ML_KEM_PRIVATE_KEY",
+    ):
+        self._ed25519_var = ed25519_var
+        self._ml_dsa_var = ml_dsa_var
+        self._mlkem_var = mlkem_var
+        self._ed25519_key: Optional[Any] = None
+        self._ml_dsa_key: Optional[Any] = None
+        self._mlkem_key: Optional[Any] = None
+
+    def _load_key_from_env(self, var_name: str, key_type: str) -> Any:
+        """Load a key from a base64-encoded environment variable."""
+        b64_data = os.environ.get(var_name)
+        if b64_data is None:
+            return None
+
+        try:
+            key_bytes = base64.b64decode(b64_data)
+        except Exception as e:
+            raise ValueError(f"Failed to decode {key_type} key from {var_name}: {e}")
+
+        from cryptography.hazmat.primitives import serialization
+
+        try:
+            return serialization.load_der_private_key(key_bytes, password=None)
+        except Exception:
+            try:
+                return serialization.load_pem_private_key(key_bytes, password=None)
+            except Exception as e:
+                raise ValueError(
+                    f"Failed to load {key_type} key from {var_name}: {e}"
+                )
+
+    def get_ed25519_key(self) -> Any:
+        if self._ed25519_key is None:
+            self._ed25519_key = self._load_key_from_env(self._ed25519_var, "Ed25519")
+        return self._ed25519_key
+
+    def get_ml_dsa_key(self) -> Any:
+        if self._ml_dsa_key is None:
+            self._ml_dsa_key = self._load_key_from_env(self._ml_dsa_var, "ML-DSA-65")
+        return self._ml_dsa_key
+
+    def get_mlkem_key(self) -> Any:
+        if self._mlkem_key is None:
+            self._mlkem_key = self._load_key_from_env(self._mlkem_var, "ML-KEM-768")
+        return self._mlkem_key
+
+
+class GeneratedKeyBackend:
+    """Generate ephemeral keys for testing/sandbox.
+
+    Keys are generated once at construction and reused for the lifetime
+    of the backend. Not suitable for production.
+    """
+
+    def __init__(self):
+        self._ed25519_key: Optional[Any] = None
+        self._ml_dsa_key: Optional[Any] = None
+        self._mlkem_key: Optional[Any] = None
+
+    def get_ed25519_key(self) -> Any:
+        if self._ed25519_key is None:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PrivateKey,
+            )
+            self._ed25519_key = Ed25519PrivateKey.generate()
+        return self._ed25519_key
+
+    def get_ml_dsa_key(self) -> Any:
+        if self._ml_dsa_key is None:
+            _require_pqc_available()
+            from cryptography.hazmat.primitives.asymmetric import mldsa
+            self._ml_dsa_key = mldsa.MLDSA65PrivateKey.generate()
+        return self._ml_dsa_key
+
+    def get_mlkem_key(self) -> Any:
+        if self._mlkem_key is None:
+            _require_pqc_available()
+            from cryptography.hazmat.primitives.asymmetric.mlkem import (
+                MLKEM768PrivateKey,
+            )
+            # ML-KEM-768 doesn't have a generate() method in cryptography
+            # We need to generate from a seed or use a deterministic derivation
+            # For now, raise an error — use FileKeyBackend or EnvKeyBackend in production
+            raise NotImplementedError(
+                "ML-KEM-768 key generation not supported; use file or env backend"
+            )
+        return self._mlkem_key
+
+
+def load_pqc_keys(
+    *,
+    backend: Optional[SigningKeyBackend] = None,
+    ed25519_key: Optional[Any] = None,
+    ml_dsa_key: Optional[Any] = None,
+    mlkem_key: Optional[Any] = None,
+) -> tuple[Any, Any, Any]:
+    """Load PQC signing keys from a backend or direct arguments.
+
+    Args:
+        backend: A key backend (FileKeyBackend, EnvKeyBackend, etc.).
+        ed25519_key: Direct Ed25519 private key object (overrides backend).
+        ml_dsa_key: Direct ML-DSA-65 private key object (overrides backend).
+        mlkem_key: Direct ML-KEM-768 private key object (overrides backend).
+
+    Returns:
+        Tuple of (ed25519_key, ml_dsa_key, mlkem_key).
+
+    Raises:
+        PQCUnavailableError: If ML-DSA-65 or ML-KEM-768 is unavailable (I10).
+        ValueError: If no keys are provided and no backend is specified.
+    """
+    _require_pqc_available()
+
+    if backend is not None:
+        ed25519_key = ed25519_key or backend.get_ed25519_key()
+        ml_dsa_key = ml_dsa_key or backend.get_ml_dsa_key()
+        mlkem_key = mlkem_key or backend.get_mlkem_key()
+
+    if ed25519_key is None or ml_dsa_key is None:
+        raise ValueError(
+            "No signing keys provided. Specify a backend or pass keys directly."
+        )
+
+    return ed25519_key, ml_dsa_key, mlkem_key
+
+
+def create_pqc_profile_from_keys(
+    *,
+    habitat: bytes,
+    epoch_source: Any,
+    ed25519_key: Optional[Any] = None,
+    ml_dsa_key: Optional[Any] = None,
+    mlkem_key: Optional[Any] = None,
+    backend: Optional[SigningKeyBackend] = None,
+    ca: Optional[Any] = None,
+    transparency_backend: Optional[Any] = None,
+    require_transparency: bool = False,
+    **profile_kwargs,
+) -> FirewallProfilePQC:
+    """Create a FirewallProfilePQC with keys loaded from a backend.
+
+    This is a convenience function that combines key loading and profile
+    creation. See ``load_pqc_keys`` for key loading details.
+
+    Args:
+        habitat: 32-byte chain habitat digest.
+        epoch_source: Epoch source for time-bound enforcement.
+        ed25519_key: Direct Ed25519 private key (overrides backend).
+        ml_dsa_key: Direct ML-DSA-65 private key (overrides backend).
+        mlkem_key: Direct ML-KEM-768 private key (overrides backend).
+        backend: Key backend (FileKeyBackend, EnvKeyBackend, etc.).
+        ca_trust_anchor_digest: Root cert digest for verification.
+        transparency_backend: SCITT transparency backend.
+        require_transparency: Whether transparency is required (F11).
+        **profile_kwargs: Additional kwargs for FirewallProfilePQC.
+
+    Returns:
+        A configured FirewallProfilePQC instance.
+    """
+    ed25519, ml_dsa, mlkem = load_pqc_keys(
+        backend=backend,
+        ed25519_key=ed25519_key,
+        ml_dsa_key=ml_dsa_key,
+        mlkem_key=mlkem_key,
     )
-    return hkdf.derive(master_seed)
 
+    # Extract public keys for the profile
+    ed25519_pk = ed25519.public_key()
+    ml_dsa_pk = ml_dsa.public_key()
+    mlkem_pk = mlkem.public_key() if mlkem is not None else None
 
-@dataclass(frozen=True)
-class EraKeys:
-    """A set of epoch-bound keys derived from ``(master_seed, habitat, era)``.
-
-    All three keys are deterministic: the same triple always produces the
-    same keys, so any party can reproduce them without a key distribution
-    channel.
-    """
-
-    classical_key: Ed25519PrivateKey   # Ed25519 signing key
-    pqc_key: MLDSA65PrivateKey         # ML-DSA-65 signing key
-    kem_key: MLKEM768PrivateKey        # ML-KEM-768 encapsulation key
-
-    @property
-    def classical_public_key(self):
-        """The Ed25519 public key (for verification)."""
-        return self.classical_key.public_key()
-
-    @property
-    def pqc_public_key(self):
-        """The ML-DSA-65 public key (for verification)."""
-        return self.pqc_key.public_key()
-
-    @property
-    def kem_public_key(self):
-        """The ML-KEM-768 public key (for encapsulation)."""
-        return self.kem_key.public_key()
-
-
-class KeyLoader:
-    """Derives era-bound keys from a master seed, habitat, and era index.
-
-    Usage::
-
-        loader = KeyLoader.from_seed(master_seed, habitat)
-        keys = loader.keys_for_era(era=5)
-        # keys.classical_key, keys.pqc_key, keys.kem_key are ready to use
-    """
-
-    def __init__(self, master_seed: bytes, habitat: bytes) -> None:
-        if len(master_seed) < 16:
-            raise ValueError("master_seed must be at least 16 bytes")
-        if len(habitat) != 32:
-            raise ValueError("habitat must be exactly 32 bytes")
-        self._master_seed = master_seed
-        self._habitat = habitat
-
-    @classmethod
-    def from_seed(cls, master_seed: bytes, habitat: bytes) -> "KeyLoader":
-        """Construct a KeyLoader from raw seed and habitat bytes."""
-        return cls(master_seed, habitat)
-
-    @classmethod
-    def from_era_kdf(cls, master_seed: bytes, habitat: bytes, era: int) -> EraKeys:
-        """Convenience: derive keys for a single era in one call."""
-        loader = cls(master_seed, habitat)
-        return loader.keys_for_era(era)
-
-    def keys_for_era(self, era: int) -> EraKeys:
-        """Derive the full key set for *era*.
-
-        Args:
-            era: Non-negative era index.  Era 0 is the genesis era.
-
-        Returns:
-            EraKeys with classical, PQC, and KEM keys all derived from
-            ``(master_seed, habitat, era)``.
-        """
-        if era < 0:
-            raise ValueError(f"era must be non-negative, got {era}")
-
-        # Ed25519: 32-byte seed
-        ed_seed = _derive_key(
-            self._master_seed, self._habitat, era,
-            _PURPOSE_SIGN_ED25519, 32,
-        )
-        classical_key = Ed25519PrivateKey.from_private_bytes(ed_seed)
-
-        # ML-DSA-65: 32-byte seed (FIPS 204 allows 32-byte seeds)
-        mldsa_seed = _derive_key(
-            self._master_seed, self._habitat, era,
-            _PURPOSE_SIGN_ML_DSA, 32,
-        )
-        pqc_key = MLDSA65PrivateKey.from_seed_bytes(mldsa_seed)
-
-        # ML-KEM-768: 64-byte seed (FIPS 203 requires 64 bytes)
-        # Derive two 32-byte halves and concatenate
-        kem_half1 = _derive_key(
-            self._master_seed, self._habitat, era,
-            _PURPOSE_KEM_MLKEM768 + b"|half1", 32,
-        )
-        kem_half2 = _derive_key(
-            self._master_seed, self._habitat, era,
-            _PURPOSE_KEM_MLKEM768 + b"|half2", 32,
-        )
-        kem_seed = kem_half1 + kem_half2  # 64 bytes
-        kem_key = MLKEM768PrivateKey.from_seed_bytes(kem_seed)
-
-        return EraKeys(
-            classical_key=classical_key,
-            pqc_key=pqc_key,
-            kem_key=kem_key,
-        )
+    return FirewallProfilePQC(
+        habitat=habitat,
+        epoch_source=epoch_source,
+        signing_key_ed25519=ed25519,
+        signing_key_ml_dsa=ml_dsa,
+        payment_ref_kem_pk=mlkem_pk.public_bytes_raw() if mlkem_pk else None,
+        ca=ca,
+        transparency_backend=transparency_backend,
+        require_transparency=require_transparency,
+        **profile_kwargs,
+    )

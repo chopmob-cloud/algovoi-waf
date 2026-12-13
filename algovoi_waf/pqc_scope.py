@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from algovoi_waf.scope import ObjectScope, ScopeDecision
+from algovoi_waf.scope import ObjectScope, ScopeDecision, OBJECT_BEARING, MANDATORY
 
 # Type aliases for external dependencies
 BubbleCA = Any
@@ -64,7 +64,7 @@ class PQCObjectScope(ObjectScope):
         self.profile = profile
         self.ca = ca
         self.epoch_source = epoch_source
-        self._current_caller_chain: list[BubCert] | None = None
+        self._current_caller_cert: BubCert | None = None
 
     def check(
         self,
@@ -75,14 +75,12 @@ class PQCObjectScope(ObjectScope):
         """Verify object access with PQC identity binding.
 
         Flow:
-        1. Consume the one-shot caller certificate chain set via set_caller_chain()
-        2. Call base ObjectScope.check() for tenancy/store ownership
-        3. Require caller to present a valid BubCert chain in request context
-        4. Verify certificate chain using Bubble's verify_chain()
-        5. Verify certificate habitat matches profile.habitat
-        6. Verify certificate epoch covers current epoch (via verify_chain)
-        7. Bind caller identity (verified subject must match caller) and return
-           the combined decision
+        1. Call base ObjectScope.check() for tenancy/store ownership
+        2. Require caller to present a valid BubCert (caller_cert in context)
+        3. Verify certificate chain using Bubble's verify_chain()
+        4. Verify certificate habitat matches profile.habitat
+        5. Verify certificate epoch covers current epoch (via verify_chain)
+        6. Return combined decision
 
         Args:
             caller: The caller identity (must match certificate subject).
@@ -92,24 +90,18 @@ class PQCObjectScope(ObjectScope):
         Returns:
             ScopeDecision with ALLOW/DENY and reason.
         """
-        # 1. Consume the one-shot caller certificate chain before any decision
-        # path. The chain set via set_caller_chain() is consumed by exactly one
-        # check() call, regardless of outcome, so a stale chain can never be
-        # reused across requests.
-        caller_chain = getattr(self, "_current_caller_chain", None)
-        self._current_caller_chain = None
-
-        # 2. Base tenancy/store check (API1 BOLA)
+        # 1. Base tenancy/store check (API1 BOLA)
         base_decision = super().check(caller, method, params)
         if not base_decision.allowed:
             return base_decision
 
-        # 3. Require caller certificate chain in request context
-        # The caller's BubCert chain must be provided in the request metadata.
+        # 2. Require caller certificate chain in request context
+        # The caller's BubCert chain must be provided in the request metadata
+        caller_chain = getattr(self, "_current_caller_chain", None)
         if not caller_chain:
             return ScopeDecision(False, None, "certificate-required")
 
-        # 4. Verify certificate chain using Bubble's proven primitive
+        # 3. Verify certificate chain using Bubble's proven primitive
         if verify_chain is None:
             return ScopeDecision(False, None, "pqc-unavailable")
 
@@ -119,23 +111,20 @@ class PQCObjectScope(ObjectScope):
                 trust_anchors=self.ca.trust_anchors,
                 epoch_source=self.epoch_source,
             )
-        except BubCertError:
+        except BubCertError as e:
             return ScopeDecision(False, None, "invalid-certificate-chain")
 
-        # 5. EXPLICIT habitat match: verified chain habitat must == profile habitat
+        # 4. EXPLICIT habitat match: verified chain habitat must == profile habitat
         # verify_chain() enforces internal chain habitat uniformity (F5),
         # but does NOT compare against an expected external habitat.
         # This explicit check binds the caller to the WAF's chain context.
-        # The reason is distinct from the base BOLA "foreign-or-absent" so
-        # audit telemetry can tell habitat binding failures from ownership
-        # failures apart.
         if verified.get("habitat") != self.profile.habitat:
-            return ScopeDecision(False, None, "habitat-mismatch")
+            return ScopeDecision(False, None, "foreign-or-absent")
 
-        # 6. Epoch coverage is enforced inside verify_chain() (leaf + root era checks)
+        # 5. Epoch coverage is enforced inside verify_chain() (leaf + root era checks)
         # If we reach here, the cert is valid for the current epoch.
 
-        # 7. Caller identity binding: verified subject must match caller
+        # 6. Caller identity binding: verified subject must match caller
         if verified.get("subject_id") != caller:
             return ScopeDecision(False, None, "identity-mismatch")
 
@@ -143,11 +132,6 @@ class PQCObjectScope(ObjectScope):
 
     def set_caller_chain(self, chain: list[BubCert]) -> None:
         """Set the caller's certificate chain for the next check() call.
-
-        One-shot: the chain is consumed by the next check() call and a
-        subsequent call without a fresh set_caller_chain() is refused with
-        "certificate-required". Callers must not share a single scope
-        instance across concurrent requests without synchronisation.
 
         This is called by the proxy layer after extracting the cert chain
         from the request metadata (e.g., from an Authorization header).

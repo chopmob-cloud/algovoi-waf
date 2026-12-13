@@ -1,133 +1,147 @@
 # SPDX-License-Identifier: Apache-2.0
-"""AlgoVoi-WAF — Hybrid-Signed Decision Receipts.
+"""AlgoVoi-WAF — Hybrid-Signed Gate Decision Receipts.
 
-Every ``gate_message`` call that allows or denies produces a signed,
-epoch-and-habitat-bound receipt verifiable offline.  Two signatures:
-Ed25519 (classical) + ML-DSA-65 (PQC), both over the same context-bound
-message.  Verification is AND: both halves must pass.
+Every ``gate_message`` call that returns allow or deny produces a
+cryptographically bound decision receipt:
 
-Mutation guards:
-- Both-sigs guard: disable one sig -> verify() returns False
-- Context binding: flip epoch -> verify() returns False
-- Habitat binding: replace habitat -> verify() returns False
+- **Ed25519** signature (classical half) over the decision context.
+- **ML-DSA-65** signature (PQC half) over the same context.
+- Both signatures AND-verified: a forgery must break both schemes.
+- Context binds: ``waf-decision-v1|<profile_ref>|epoch=<N>`` plus the
+  message digest, so a receipt cannot be replayed across profiles, eras,
+  or messages.
+
+I10 gate: refuses with ``PQCUnavailableError`` when the toolchain lacks
+ML-DSA-65, matching ``pqc_profile`` discipline.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from algovoi_waf.gate import SHA256_PREFIX, profile_ref as base_profile_ref
+from cryptography.exceptions import InvalidSignature
+
+from algovoi_waf.pqc_profile import (
+    FirewallProfilePQC,
+    PQCUnavailableError,
+    _require_pqc_available,
+)
+
+# Lazy imports for Bubble primitives (avoid circular imports at module level)
+SignatureBundle = Any
+BubCert = Any
 
 
-# ── Canonical context string ────────────────────────────────────────────
-
-def _decision_context(*, profile_ref: str, epoch: int, habitat: bytes) -> str:
-    """Context every decision signature binds: profile + epoch + habitat.
-
-    Flipping any field changes the context, so a signature produced in one
-    policy context cannot be replayed into another.
-    """
-    habitat_hex = habitat.hex() if isinstance(habitat, bytes) else str(habitat)
-    return f"algovoi-waf-decision-v1|{profile_ref}|era={epoch}|habitat={habitat_hex}"
+def _get_sign_binding():
+    """Lazy import of bubble sign_binding module."""
+    try:
+        import sign_binding
+        return sign_binding
+    except ImportError:
+        return None
 
 
-def _signing_payload(*, caller: str, method: str, message_digest: bytes,
-                     decision: bool, reject_code: Optional[str]) -> bytes:
-    """Deterministic payload bytes over which both signatures are computed."""
-    doc = {
-        "caller": caller,
-        "method": method,
-        "message_digest": message_digest.hex(),
-        "decision": decision,
-        "reject_code": reject_code or "",
-    }
-    return json.dumps(doc, separators=(",", ":"), sort_keys=True,
-                      ensure_ascii=False).encode("utf-8")
+def _get_mldsa():
+    """Lazy import of ML-DSA-65 primitives."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric import mldsa
+        return mldsa
+    except ImportError:
+        return None
 
-
-# ── GateDecisionReceipt ─────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class GateDecisionReceipt:
-    """A hybrid-signed, epoch-and-habitat-bound gate decision.
+    """Hybrid-signed decision receipt bound to profile, epoch, and message.
 
-    Produced by :func:`issue_receipt`; verified offline by
-    :meth:`verify`.  Both signatures must pass (AND); a missing half,
-    a tampered half, or a half signed in a different context all fail.
+    Attributes:
+        decision: True = allow, False = deny.
+        reject_code: One of REJECT_CODES if denied, None if allowed.
+        profile_ref: sha256:... content-addressed profile hash.
+        caller: Authenticated principal (e.g., "merchant-123").
+        method: A2A JSON-RPC method name.
+        message_digest: SHA-256 of canonicalized message bytes.
+        epoch: Current epoch from epoch_source.
+        habitat: 32-byte chain habitat digest.
+        classical_sig: Ed25519 signature over decision context.
+        pqc_sig: ML-DSA-65 signature over same context.
+        timestamp: Unix seconds (wall clock, for audit only).
     """
 
     decision: bool
     reject_code: Optional[str]
-    profile_ref: str          # sha256:... of FirewallProfilePQC
+    profile_ref: str
     caller: str
     method: str
-    message_digest: bytes     # SHA-256 of canonicalised message
+    message_digest: bytes
     epoch: int
-    habitat: bytes            # 32-byte chain habitat digest
-    classical_sig: bytes      # Ed25519 over context+payload
-    pqc_sig: bytes            # ML-DSA-65 over same context+payload
+    habitat: bytes
+    classical_sig: bytes
+    pqc_sig: bytes
+    timestamp: int
 
-    def context(self) -> str:
-        """The context string both signatures bind."""
-        return _decision_context(
-            profile_ref=self.profile_ref,
-            epoch=self.epoch,
-            habitat=self.habitat,
-        )
+    def _context(self) -> bytes:
+        """The context string both signatures bind to.
 
-    def payload(self) -> bytes:
-        """The deterministic payload bytes both signatures cover."""
-        return _signing_payload(
-            caller=self.caller,
-            method=self.method,
-            message_digest=self.message_digest,
-            decision=self.decision,
-            reject_code=self.reject_code,
-        )
-
-    def verify(self, *, classical_public_key: Any, pqc_public_key: Any) -> bool:
-        """True only when BOTH signatures verify over this exact context.
-
-        Fail-closed: any exception (wrong key type, malformed sig, library
-        error) is a verification FAILURE — never a crash, never a pass.
+        Format: ``waf-decision-v1|<profile_ref>|epoch=<N>`` + message_digest.
+        This ensures a signature cannot be replayed across profiles, eras,
+        or messages.
         """
-        ctx = self.context()
-        payload = self.payload()
+        ctx = f"waf-decision-v1|{self.profile_ref}|epoch={self.epoch}".encode()
+        return ctx + self.message_digest
 
-        # AND: both halves must be present and valid
-        if self.classical_sig is None or self.pqc_sig is None:
+    def verify(self, profile: FirewallProfilePQC) -> bool:
+        """Verify both signatures against the profile's public keys.
+
+        AND-verification: both Ed25519 and ML-DSA-65 must pass.
+        Returns True only if both signatures are valid.
+
+        Raises:
+            PQCUnavailableError: If ML-DSA-65 is not available (I10).
+        """
+        _require_pqc_available()
+
+        payload = self._context()
+        classical_pk = profile.classical_public_key()
+        pqc_pk = profile.pqc_public_key()
+
+        if classical_pk is None or pqc_pk is None:
             return False
 
-        # Both keys must be distinct (one key cannot occupy both roles)
+        # Ed25519 verification (classical half)
         try:
-            same_key = (_public_bytes(classical_public_key)
-                        == _public_bytes(pqc_public_key))
-        except Exception:
-            return False  # cannot establish distinctness: fail closed
-        if same_key:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+                Ed25519PublicKey,
+            )
+            from cryptography.exceptions import InvalidSignature
+
+            classical_pk.verify(self.classical_sig, payload)
+        except (InvalidSignature, Exception):
             return False
 
-        # Verify each half over the context-bound message
-        msg = ctx.encode("utf-8") + hashlib.sha256(payload).digest()
-
+        # ML-DSA-65 verification (PQC half)
         try:
-            classical_public_key.verify(self.classical_sig, msg)
-        except Exception:
-            return False
-
-        try:
-            pqc_public_key.verify(self.pqc_sig, msg)
-        except Exception:
+            mldsa = _get_mldsa()
+            if mldsa is None:
+                raise PQCUnavailableError("ML-DSA-65 not available")
+            pqc_pk.verify(self.pqc_sig, payload)
+        except (InvalidSignature, Exception):
             return False
 
         return True
 
     def encode(self) -> bytes:
-        """Deterministic JSON encoding for storage / SCITT registration."""
-        doc = {
+        """CBOR encoding for SCITT transparency registration.
+
+        Returns a deterministic CBOR byte string suitable for inclusion
+        in a SCITT statement payload.
+        """
+        import cbor2
+
+        return cbor2.dumps({
             "decision": self.decision,
             "reject_code": self.reject_code,
             "profile_ref": self.profile_ref,
@@ -138,80 +152,61 @@ class GateDecisionReceipt:
             "habitat": self.habitat.hex(),
             "classical_sig": self.classical_sig.hex(),
             "pqc_sig": self.pqc_sig.hex(),
-        }
-        return json.dumps(doc, separators=(",", ":"), sort_keys=True,
-                          ensure_ascii=False).encode("utf-8")
+            "timestamp": self.timestamp,
+        })
 
-    @classmethod
-    def decode(cls, raw: bytes) -> "GateDecisionReceipt":
-        """Reconstruct a receipt from :meth:`encode` output."""
-        doc = json.loads(raw.decode("utf-8"))
-        return cls(
-            decision=doc["decision"],
-            reject_code=doc["reject_code"] or None,
-            profile_ref=doc["profile_ref"],
-            caller=doc["caller"],
-            method=doc["method"],
-            message_digest=bytes.fromhex(doc["message_digest"]),
-            epoch=doc["epoch"],
-            habitat=bytes.fromhex(doc["habitat"]),
-            classical_sig=bytes.fromhex(doc["classical_sig"]),
-            pqc_sig=bytes.fromhex(doc["pqc_sig"]),
-        )
+    def cert_digest(self) -> bytes:
+        """SHA-256 digest of the CBOR encoding (for transparency log keying)."""
+        return hashlib.sha256(self.encode()).digest()
 
 
-def _public_bytes(pub) -> bytes:
-    """Raw public-key bytes; both Ed25519 and ML-DSA-65 expose this."""
-    return pub.public_bytes_raw()
-
-
-# ── Receipt issuance ────────────────────────────────────────────────────
-
-def issue_receipt(
+def sign_decision(
     *,
     decision: bool,
     reject_code: Optional[str],
-    profile: Any,
+    profile: FirewallProfilePQC,
     caller: str,
     method: str,
     message: dict[str, Any],
-    epoch: int,
-    habitat: bytes,
-    classical_key: Any,
-    pqc_key: Any,
+    timestamp: Optional[int] = None,
 ) -> GateDecisionReceipt:
-    """Produce a hybrid-signed GateDecisionReceipt for one gate call.
+    """Create a hybrid-signed decision receipt for a gate_message call.
 
     Args:
-        decision: True if the gate allowed, False if it denied.
-        reject_code: The stable reject code (or None for allow).
-        profile: FirewallProfilePQC instance (for profile_ref).
-        caller: The authenticated principal.
-        method: The A2A method invoked.
-        message: The parsed A2A JSON-RPC message.
-        epoch: Current epoch (binds time into the signature context).
-        habitat: 32-byte chain habitat digest.
-        classical_key: Ed25519 private key.
-        pqc_key: ML-DSA-65 private key.
+        decision: True = allow, False = deny.
+        reject_code: One of REJECT_CODES if denied, None if allowed.
+        profile: The PQC-extended firewall profile (signs with its keys).
+        caller: Authenticated principal.
+        method: A2A JSON-RPC method name.
+        message: The canonicalized message dict (will be hashed).
+        timestamp: Unix seconds (default: int(time.time())).
 
     Returns:
-        A frozen GateDecisionReceipt with both signatures computed.
+        A signed GateDecisionReceipt.
+
+    Raises:
+        PQCUnavailableError: If ML-DSA-65 or Ed25519 keys are missing (I10).
     """
-    import json as _json
+    _require_pqc_available()
 
-    ref = base_profile_ref(profile)
-    raw = _json.dumps(message, separators=(",", ":"), sort_keys=True,
-                      ensure_ascii=False).encode("utf-8")
-    digest = hashlib.sha256(raw).digest()
-    ctx = _decision_context(profile_ref=ref, epoch=epoch, habitat=habitat)
-    payload = _signing_payload(
-        caller=caller, method=method, message_digest=digest,
-        decision=decision, reject_code=reject_code,
-    )
-    msg = ctx.encode("utf-8") + hashlib.sha256(payload).digest()
+    # Hash the message with the gate's canonicalisation (module-level in gate.py)
+    from algovoi_waf.gate import canonicalize_bytes
 
-    classical_sig = classical_key.sign(msg)
-    pqc_sig = pqc_key.sign(msg)
+    message_digest = hashlib.sha256(canonicalize_bytes(message)).digest()
+
+    # Build context
+    from algovoi_waf.pqc_profile import profile_ref as pqc_profile_ref
+
+    ref = pqc_profile_ref(profile)
+    epoch = profile.epoch_source.current_epoch() if profile.epoch_source is not None else 0
+    ctx = f"waf-decision-v1|{ref}|epoch={epoch}".encode()
+    payload = ctx + message_digest
+
+    # Sign with Ed25519 (classical half)
+    classical_sig = profile.signing_key_ed25519.sign(payload)
+
+    # Sign with ML-DSA-65 (PQC half)
+    pqc_sig = profile.signing_key_ml_dsa.sign(payload)
 
     return GateDecisionReceipt(
         decision=decision,
@@ -219,9 +214,10 @@ def issue_receipt(
         profile_ref=ref,
         caller=caller,
         method=method,
-        message_digest=digest,
+        message_digest=message_digest,
         epoch=epoch,
-        habitat=habitat,
+        habitat=profile.habitat,
         classical_sig=classical_sig,
         pqc_sig=pqc_sig,
+        timestamp=timestamp if timestamp is not None else int(time.time()),
     )

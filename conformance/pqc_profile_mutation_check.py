@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Mutation check for algovoi_waf/algovoi_waf/pqc_profile.py.
+"""Mutation check for algovoi_waf/pqc_profile.py.
 
 Proves every security-relevant guard in pqc_profile.py is covered by a test
 that kills a mutant flipping that guard.
@@ -42,7 +42,7 @@ MUTANTS: List[Tuple[str, str, str, str, List[str]]] = [
         SRC_FILE,
         "if not PQC_AVAILABLE:",
         "if False:  # MUTANT: disable I10 gate",
-        ["test_i10_gate_refuses_when_unavailable"]
+        ["test_pqc_refuses_when_unavailable", "test_pqc_available_flag"]
     ),
     # Habitat length validation
     (
@@ -139,29 +139,33 @@ MUTANTS: List[Tuple[str, str, str, str, List[str]]] = [
         "\"max_policy_age_eras\": 999,  # MUTANT: wrong max age",
         ["test_snapshot_includes_max_policy_age_eras"]
     ),
-    # _ml_dsa_fingerprint returns empty when key is None
+    # Fingerprint VALUE mutants (truncation). The None guards in the three
+    # fingerprint methods are behaviourally redundant: the except-Exception
+    # fallback returns the same "" for a None key, so guard-flip mutants are
+    # unkillable by any behavioural test (same class as the inert KEM01
+    # dropped in 8e26233). Value mutants are killed by the exact-value
+    # snapshot tests instead. The None guards remain covered by the suite
+    # tests test_*_fingerprint_returns_empty_when_none (stage D).
     (
-        "PQC16_ML_DSA_FP_NONE",
+        "PQC16_ML_DSA_FP_TRUNC",
         SRC_FILE,
-        "if self.signing_key_ml_dsa is None:\n            return \"\"",
-        "if False:  # MUTANT: never return empty for missing key\n            return \"\"",
-        ["test_ml_dsa_fingerprint_returns_empty_when_none"]
+        "pub = self.signing_key_ml_dsa.public_key()\n            if hasattr(pub, 'public_bytes_raw'):\n                import hashlib\n                return hashlib.sha256(pub.public_bytes_raw()).hexdigest()[:32]",
+        "pub = self.signing_key_ml_dsa.public_key()\n            if hasattr(pub, 'public_bytes_raw'):\n                import hashlib\n                return hashlib.sha256(pub.public_bytes_raw()).hexdigest()[:16]  # MUTANT: truncated fingerprint",
+        ["test_snapshot_fingerprint_exact_values"]
     ),
-    # _ed25519_fingerprint returns empty when key is None
     (
-        "PQC17_ED25519_FP_NONE",
+        "PQC17_ED25519_FP_TRUNC",
         SRC_FILE,
-        "if self.signing_key_ed25519 is None:\n            return \"\"",
-        "if False:  # MUTANT: never return empty for missing key\n            return \"\"",
-        ["test_ed25519_fingerprint_returns_empty_when_none"]
+        "pub = self.signing_key_ed25519.public_key()\n            if hasattr(pub, 'public_bytes_raw'):\n                import hashlib\n                return hashlib.sha256(pub.public_bytes_raw()).hexdigest()[:32]",
+        "pub = self.signing_key_ed25519.public_key()\n            if hasattr(pub, 'public_bytes_raw'):\n                import hashlib\n                return hashlib.sha256(pub.public_bytes_raw()).hexdigest()[:16]  # MUTANT: truncated fingerprint",
+        ["test_snapshot_fingerprint_exact_values"]
     ),
-    # _kem_pk_fingerprint returns empty when key is None
     (
-        "PQC18_KEM_FP_NONE",
+        "PQC18_KEM_FP_TRUNC",
         SRC_FILE,
-        "if self.payment_ref_kem_pk is None:\n            return \"\"",
-        "if False:  # MUTANT: never return empty for missing key\n            return \"\"",
-        ["test_kem_pk_fingerprint_returns_empty_when_none"]
+        "return kem_binding.kem_fingerprint(self.payment_ref_kem_pk)",
+        "return kem_binding.kem_fingerprint(self.payment_ref_kem_pk)[:16]  # MUTANT: truncated fingerprint",
+        ["test_snapshot_kem_fingerprint_exact_value"]
     ),
     # classical_public_key returns None when Ed25519 key not set
     (
@@ -190,10 +194,10 @@ MUTANTS: List[Tuple[str, str, str, str, List[str]]] = [
 ]
 
 
-def run_tests(repo_root: Path, test_methods: List[str]) -> int:
+def run_tests(test_dir: Path, test_methods: List[str]) -> int:
     """Run specific pytest test methods. Return exit code (0 = pass, non-zero = fail)."""
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(repo_root)
+    env["PYTHONPATH"] = str(test_dir.parent / "algovoi_waf")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     k_expr = " or ".join(test_methods)
@@ -201,8 +205,8 @@ def run_tests(repo_root: Path, test_methods: List[str]) -> int:
     python_cmd = sys.executable
 
     result = subprocess.run(
-        [python_cmd, "-m", "pytest", str(repo_root / "tests" / TEST_FILE), "-k", k_expr, "-v", "--tb=short"],
-        cwd=repo_root,
+        [python_cmd, "-m", "pytest", str(test_dir / TEST_FILE), "-k", k_expr, "-v", "--tb=short"],
+        cwd=test_dir.parent,
         env=env,
         capture_output=True,
         text=True,
@@ -272,7 +276,7 @@ def main() -> int:
         src_path.write_text(mutated, encoding="utf-8", newline="\n")
 
         try:
-            rc = run_tests(repo_root, test_methods)
+            rc = run_tests(repo_root / "tests", test_methods)
         except subprocess.TimeoutExpired:
             restore_file(src_path, original_content)
             print("TIMEOUT")
