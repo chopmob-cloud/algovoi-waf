@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,9 +14,8 @@ from pathlib import Path
 from typing import Any
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SRC_FILE = str(REPO_ROOT / "algovoi_waf" / "pqc_scope.py")
-TEST_FILE = str(REPO_ROOT / "tests" / "test_pqc_scope.py")
+SRC_FILE = "algovoi_waf/pqc_scope.py"
+TEST_FILE = "tests/test_pqc_scope.py"
 TEST_DIR = Path(TEST_FILE).parent
 
 
@@ -33,7 +33,7 @@ MUTANTS = [
         "PQCSC02_PROFILE_HABITAT_TYPE",
         '        if verified.get("habitat") != self.profile.habitat:',
         '        if verified.get("habitat") is not self.profile.habitat:  # MUTANT: identity check',
-        ["test_denies_when_habitat_mismatch"],
+        ["test_allows_when_habitat_and_subject_equal_but_distinct_objects"],
     ),
     # Caller identity binding
     (
@@ -46,7 +46,7 @@ MUTANTS = [
         "PQCSC04_SUBJECT_ID_TYPE",
         '        if verified.get("subject_id") != caller:',
         '        if verified.get("subject_id") is not caller:  # MUTANT: identity check',
-        ["test_denies_when_subject_mismatch"],
+        ["test_allows_when_habitat_and_subject_equal_but_distinct_objects"],
     ),
     # Certificate chain requirement
     (
@@ -64,15 +64,15 @@ MUTANTS = [
     # Verify chain failure handling
     (
         "PQCSC07_VERIFY_CHAIN_EXCEPT",
-        '        except BubCertError:',
+        '        except BubCertError as e:',
         '        except Exception as e:  # MUTANT: catch all exceptions',
-        ["test_denies_when_verify_chain_fails"],
+        ["test_unexpected_exception_from_verify_chain_propagates"],
     ),
     (
         "PQCSC08_VERIFY_CHAIN_NO_EXCEPT",
-        '        except BubCertError:',
+        '        except BubCertError as e:',
         '        except:  # MUTANT: bare except',
-        ["test_denies_when_verify_chain_fails"],
+        ["test_unexpected_exception_from_verify_chain_propagates"],
     ),
     # PQC unavailable handling
     (
@@ -112,23 +112,27 @@ MUTANTS = [
     (
         "PQCSC14_CREATE_FACTORY",
         '    return PQCObjectScope(',
-        '    return None  # MUTANT: return None',
+        '    return None if True else PQCObjectScope(  # MUTANT: return None',
         ["test_returns_initialized_scope"],
     ),
 ]
 
 
-def run_tests(test_methods: list[str]) -> bool:
-    """Run pytest with the given test methods. Return True if tests FAIL (mutant killed)."""
+def run_tests(test_methods: list[str]) -> str:
+    """Run pytest for the given test methods.
+
+    Returns "KILLED" (only on pytest rc 1: tests failed), "SURVIVED"
+    (tests passed), or "UNPROVEN" (pytest collected nothing, hit a usage
+    or internal error -- rc 2/3/4/5, including the collection errors a
+    missing dependency causes -- or every selected test skipped, so the
+    mutant was never exercised).
+    """
     if not test_methods:
-        return False
+        return "UNPROVEN"
 
     k_expr = " or ".join(test_methods)
     # Use the current Python interpreter (container's python)
     python_cmd = sys.executable
-    env = dict(os.environ)
-    env["PYTHONPATH"] = str(REPO_ROOT)
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
     cmd = [
         python_cmd,
         "-m",
@@ -140,16 +144,38 @@ def run_tests(test_methods: list[str]) -> bool:
         "--tb=no",
         "-q",
     ]
-    result = subprocess.run(
-        cmd,
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    # Mutant is KILLED if tests fail (returncode != 0)
-    return result.returncode != 0
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    # bubble_pki lives in the sibling bubble package's src/ directory.
+    # Without it the scope tests SKIP (a skip is not a kill, and the
+    # catch-broadening mutants PQCSC07/08 would read UNPROVEN): put the
+    # source on the path explicitly (harmless where it is installed).
+    waf_root = Path(SRC_FILE).resolve().parent.parent
+    bubble_src = waf_root.parent / "bubble" / "src"
+    if bubble_src.is_dir():
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            str(bubble_src) + (os.pathsep + existing if existing else "")
+        )
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(waf_root),
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return "UNPROVEN"
+    out = (result.stdout or "") + (result.stderr or "")
+    if result.returncode == 1:
+        return "KILLED"
+    if result.returncode != 0 or "no tests ran" in out:
+        return "UNPROVEN"
+    # Every selected test skipped -> the mutant was never exercised.
+    if re.search(r"\d+ skipped", out) and "passed" not in out:
+        return "UNPROVEN"
+    return "SURVIVED"
 
 
 def apply_mutant(source_path: Path, old: str, new: str) -> bool:
@@ -180,27 +206,37 @@ def main():
     for mutant_id, old, new, test_methods in MUTANTS:
         print(f"Testing {mutant_id}...", end=" ", flush=True)
 
-        if not apply_mutant(source_path, old, new):
-            print("UNAPPLIED (Mutant anchor not unique)")
-            results.append((mutant_id, "UNAPPLIED", []))
+        if run_tests(test_methods) != "SURVIVED":
+            # The tests are not green on unmutated code: every later verdict
+            # on this row would be meaningless (an environment failure would
+            # read as a kill). Stop the row instead.
+            print("UNPROVEN (baseline not green on unmutated code)")
+            results.append((mutant_id, "UNPROVEN", test_methods))
             continue
 
-        killed = run_tests(test_methods)
-        status = "KILLED" if killed else "SURVIVED"
-        print(status)
-        results.append((mutant_id, status, test_methods))
-
-        # Restore
-        restore_file(source_path, original)
+        try:
+            if not apply_mutant(source_path, old, new):
+                print("UNAPPLIED (Mutant anchor not unique)")
+                results.append((mutant_id, "UNAPPLIED", []))
+                continue
+            status = run_tests(test_methods)
+            print(status)
+            results.append((mutant_id, status, test_methods))
+        finally:
+            # Unconditional restore: a crash mid-matrix (e.g. a pytest
+            # timeout) must never leave the mutant bytes on disk.
+            restore_file(source_path, original)
 
     # Summary
     total = len(results)
     killed = sum(1 for _, s, _ in results if s == "KILLED")
     survived = sum(1 for _, s, _ in results if s == "SURVIVED")
     unapplied = sum(1 for _, s, _ in results if s == "UNAPPLIED")
+    unproven = sum(1 for _, s, _ in results if s == "UNPROVEN")
 
     print("\n------------------------------------------------------------")
-    print(f"SUMMARY: mutants={total} killed={killed} survived={survived} unapplied={unapplied} score={killed/total*100:.1f}%")
+    print(f"SUMMARY: mutants={total} killed={killed} survived={survived} "
+          f"unapplied={unapplied} unproven={unproven} score={killed/total*100:.1f}%")
 
     # Write JSON result
     result_data = {
@@ -211,6 +247,7 @@ def main():
         "killed": killed,
         "survived": survived,
         "unapplied": unapplied,
+        "unproven": unproven,
         "score": killed / total * 100 if total > 0 else 0,
         "details": [
             {"mutant_id": mid, "status": status, "test_methods": tms}
@@ -218,9 +255,14 @@ def main():
         ],
     }
 
-    output_path = REPO_ROOT / "pqc_scope-mutation-result.json"
+    output_path = Path("pqc_scope-mutation-result.json")
     output_path.write_text(json.dumps(result_data, indent=2))
     print(f"Result written to {output_path}")
+
+    # A surviving, unapplied or unproven mutant means the suite does not pin
+    # the guard -- or the environment could not prove it. Fail loudly.
+    if survived or unapplied or unproven:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

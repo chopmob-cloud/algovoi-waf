@@ -65,4 +65,4 @@ __all__ = [
     "gate_message",
     "profile_ref",
 ]
-__version__ = "0.4.0"
+__version__ = "0.4.1"

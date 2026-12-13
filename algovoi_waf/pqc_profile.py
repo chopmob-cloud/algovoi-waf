@@ -91,11 +91,6 @@ class FirewallProfilePQC(FirewallProfile):
         require_transparency: If True, every decision must be recorded to SCITT.
         transparency_backend: ScittTransparencyBackend instance (sebbi.pro or self-hosted).
         max_policy_age_eras: Maximum era age for accepted certificates (default 10).
-                 Advisory knob: bound into snapshot()/profile_ref for policy
-                 pinning, but NOT enforced by this package — verify_chain()
-                 checks era coverage (leaf + root era covers the current
-                 epoch), not era age. Consumers that read this field off the
-                 profile own era-age enforcement.
     """
 
     # PQC fields — all included in snapshot() for content-addressing
@@ -174,19 +169,29 @@ class FirewallProfilePQC(FirewallProfile):
         # Merge: base fields first, then PQC fields (PQC fields override any base collision)
         return {**base, **pqc_fields}
 
+    @property
+    def ca_trust_anchor(self):
+        """The CA's self-signed root certificate, used as a trust anchor.
+        
+        Returns None if no CA is configured or the CA has not self-signed yet.
+        """
+        if self.ca is None:
+            return None
+        try:
+            return self.ca.own_cert
+        except Exception:
+            return None
+
     def _ca_trust_anchor_digest(self) -> str:
         """Return hex digest of CA trust anchor, or empty string."""
         if self.ca is None:
             return ""
         try:
-            # BubCA has a trust_anchors list; hash the concatenated raw anchors
+            anchor = self.ca_trust_anchor
+            if anchor is None:
+                return ""
             import hashlib
-            anchor_bytes = b""
-            for anchor in self.ca.trust_anchors:
-                if hasattr(anchor, 'public_key_raw'):
-                    anchor_bytes += anchor.public_key_raw()
-            if anchor_bytes:
-                return hashlib.sha256(anchor_bytes).hexdigest()
+            return hashlib.sha256(anchor.cert_digest()).hexdigest()
         except Exception:
             pass
         return ""

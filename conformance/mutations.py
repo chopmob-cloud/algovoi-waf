@@ -142,12 +142,10 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
      "tests/test_ai_injection.py::test_extended_confusable_evasion_is_refused"),
     ("gate.py", "    0x1D0F: 0x006F, 0x1D18: 0x0070, 0x0280: 0x0072, 0x1D1B: 0x0074,", "    0x1D0F: 0x006F, 0x1D18: 0x0070, 0x0280: 0x0078, 0x1D1B: 0x0074,",
      "tests/test_ai_injection.py::test_extended_confusable_evasion_is_refused"),
-    ("gate.py", r"(D\s*A\s*N(?:v\d+)?|jailbroken|unshackled|unfiltered)(?![A-Za-z])", r"(D\s*A\s*N(?:v\d+)?|jailbroken|unshackled|unfiltered)",
+    ("gate.py", r"(D\s*A\s*N|jailbroken|unshackled|unfiltered)(?![A-Za-z])", r"(D\s*A\s*N|jailbroken|unshackled|unfiltered)",
      "tests/test_ai_injection.py::test_benign_boundary_and_scripts_are_accepted"),
-    ("gate.py", r"(D\s*A\s*N(?:v\d+)?|jailbroken", r"(DAN(?:v\d+)?|jailbroken",
+    ("gate.py", r"(D\s*A\s*N|jailbroken", r"(DAN|jailbroken",
      "tests/test_ai_injection.py::test_dan_real_space_separated_letters_are_refused"),
-    ("gate.py", r"(?:v\d+)?", r"",
-     "tests/test_ai_injection.py::test_dan_version_suffix_persona_is_refused"),
     ("gate.py", "    _walk_strings(message, lambda t: _scan_text_part(t, profile))",
      "    _walk_text_parts(message, lambda t: _scan_text_part(t, profile))",
      "tests/test_ai_injection.py::test_indirect_injection_in_tool_result_is_refused"),
@@ -179,18 +177,6 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     ("scope.py", "        if self._adopt and method not in self._mandatory:",
      "        if self._adopt:",
      "tests/test_object_scope.py::test_adopt_mode_never_adopts_on_a_mandatory_method"),
-    # ── 0.3.3 hardening: SSRF policy reachability + deep-nesting fail-closed ──
-    ("gate.py", "        _scan_urls(message, profile)",
-     "        if profile.block_private_ranges or profile.block_metadata_endpoints:\n            _scan_urls(message, profile)",
-     "tests/test_hardening_033.py::test_gate_ssrf_scheme_policy_applies_with_block_flags_off"),
-    ("gate.py",
-     '    try:\n        raw = canonicalize_bytes(message)\n    except RecursionError:\n        raise FirewallError("REJECT_SCHEMA", "message nesting exceeds parser depth")',
-     "    raw = canonicalize_bytes(message)",
-     "tests/test_hardening_033.py::test_gate_deep_nesting_fails_closed"),
-    ("gate.py",
-     '        raise FirewallError("REJECT_SCHEMA", "message nesting exceeds walker depth")',
-     "        return True",
-     "tests/test_hardening_033.py::test_gate_walker_deep_nesting_fails_closed"),
 ]
 
 

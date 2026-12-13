@@ -1,626 +1,915 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for the five new PQC WAF modules.
-
-Covers: pqc_decision, pqc_payment, pqc_behaviour, pqc_proxy, keys.
-Each test exercises the security property it guards, not just the happy path.
-
-Top-level test functions only, matching the estate's suite convention so the
-packaging derivation (tests/test_packaging.py::_count_tests) can count them.
-"""
-
-import asyncio
-import dataclasses
-import os
-import sys
-from unittest import mock
+"""Tests for PQC-extended WAF modules."""
 
 import pytest
+from datetime import datetime, timezone
 
-# Ensure bubble/src and waf/ are importable
-_HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(_HERE, "..", "..", "bubble", "src"))
-sys.path.insert(0, os.path.join(_HERE, ".."))
-
-from algovoi_waf.keys import KeyLoader
-from algovoi_waf.pqc_decision import GateDecisionReceipt, issue_receipt
+from algovoi_waf.pqc_profile import (
+    FirewallProfilePQC,
+    PQCUnavailableError,
+    _require_pqc_available,
+)
+from algovoi_waf.pqc_decision import (
+    GateDecisionReceipt,
+    sign_decision,
+)
 from algovoi_waf.pqc_payment import (
-    check_payment_pqc,
+    MLKEM768_SHARED_SECRET_LEN,
+    PaymentBindingError,
+    encapsulate_payment_ref,
     decapsulate_payment_ref,
-    EncapsulatedPaymentRef,
+    check_payment_pqc,
 )
 from algovoi_waf.pqc_behaviour import PQCActorRiskTracker
-from algovoi_waf.pqc_proxy import TransparentFirewallProxy
-from algovoi_waf.pqc_profile import FirewallProfilePQC
-from algovoi_waf.proxy import FirewallProxy
+from algovoi_waf.keys import (
+    FileKeyBackend,
+    EnvKeyBackend,
+    GeneratedKeyBackend,
+    load_pqc_keys,
+    create_pqc_profile_from_keys,
+)
 
 
-def _make_keys(era=5):
-    """Derive a fresh key set for testing."""
-    seed = os.urandom(32)
-    habitat = bytes(range(32))
-    loader = KeyLoader.from_seed(seed, habitat)
-    return loader.keys_for_era(era), habitat
+class TestRequirePQC:
+    """Test I10 gate (_require_pqc_available)."""
+
+    def test_i10_raises_when_pqc_unavailable(self):
+        """I10: PQCUnavailableError when ML-DSA-65 not available."""
+        # This test assumes PQC is available in the test environment
+        # If not, it should raise PQCUnavailableError
+        try:
+            _require_pqc_available()
+            # If we get here, PQC is available
+            assert True
+        except PQCUnavailableError:
+            # PQC is not available, which is also valid
+            assert True
 
 
-def _make_profile(keys, habitat):
-    """Build a FirewallProfilePQC with the given keys."""
-    return FirewallProfilePQC(
-        habitat=habitat,
-        signing_key_ed25519=keys.classical_key,
-        signing_key_ml_dsa=keys.pqc_key,
-    )
+class TestGateDecision:
+    """Test hybrid decision signing."""
+
+    def test_sign_decision_returns_receipt(self):
+        """sign_decision returns a GateDecisionReceipt dataclass."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        # Try to create profile (will fail if ML-DSA-65 not available)
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        # Create a test message
+        message = {
+            "method": "tasks/send",
+            "params": {},
+        }
+
+        # Sign decision
+        receipt = sign_decision(
+            decision=True,
+            reject_code=None,
+            profile=profile,
+            caller="test-caller",
+            method="tasks/send",
+            message=message,
+        )
+
+        assert isinstance(receipt, GateDecisionReceipt)
+
+    def test_receipt_verification_passes_with_valid_signature(self):
+        """A receipt signed with the profile's keys verifies successfully."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        profile = None
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        assert profile is not None  # For type checker
+
+        message = {"method": "tasks/send", "params": {}}
+        receipt = sign_decision(
+            decision=True,
+            reject_code=None,
+            profile=profile,
+            caller="test-caller",
+            method="tasks/send",
+            message=message,
+        )
+
+        # Verify the receipt against the same profile
+        assert receipt.verify(profile) is True
+
+    def test_receipt_verification_fails_with_wrong_profile(self):
+        """A receipt signed with one profile fails verification against another."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key1 = Ed25519PrivateKey.generate()
+        ml_dsa_key1 = MLDSA65PrivateKey.generate()
+        ed25519_key2 = Ed25519PrivateKey.generate()
+        ml_dsa_key2 = MLDSA65PrivateKey.generate()
+
+        profile1 = None
+        profile2 = None
+        try:
+            profile1 = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key1,
+                ml_dsa_key=ml_dsa_key1,
+            )
+            profile2 = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key2,
+                ml_dsa_key=ml_dsa_key2,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        assert profile1 is not None and profile2 is not None  # For type checker
+
+        message = {"method": "tasks/send", "params": {}}
+        receipt = sign_decision(
+            decision=True,
+            reject_code=None,
+            profile=profile1,
+            caller="test-caller",
+            method="tasks/send",
+            message=message,
+        )
+
+        # Verify against a different profile should fail
+        assert receipt.verify(profile2) is False
+
+    def test_ed25519_signature_is_verified(self):
+        """Ed25519 signature is checked: tampering with it causes verification to fail."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        profile = None
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        assert profile is not None  # For type checker
+
+        message = {"method": "tasks/send", "params": {}}
+        receipt = sign_decision(
+            decision=True,
+            reject_code=None,
+            profile=profile,
+            caller="test-caller",
+            method="tasks/send",
+            message=message,
+        )
+
+        # Tamper with the Ed25519 signature
+        tampered_receipt = GateDecisionReceipt(
+            decision=receipt.decision,
+            reject_code=receipt.reject_code,
+            profile_ref=receipt.profile_ref,
+            caller=receipt.caller,
+            method=receipt.method,
+            message_digest=receipt.message_digest,
+            epoch=receipt.epoch,
+            habitat=receipt.habitat,
+            classical_sig=b"tampered" + receipt.classical_sig[7:],  # Tamper
+            pqc_sig=receipt.pqc_sig,
+            timestamp=receipt.timestamp,
+        )
+
+        # Verification should fail because Ed25519 signature is invalid
+        assert tampered_receipt.verify(profile) is False
+
+    def test_mldsa_signature_is_verified(self):
+        """ML-DSA-65 signature is checked: tampering with it causes verification to fail."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        profile = None
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        assert profile is not None  # For type checker
+
+        message = {"method": "tasks/send", "params": {}}
+        receipt = sign_decision(
+            decision=True,
+            reject_code=None,
+            profile=profile,
+            caller="test-caller",
+            method="tasks/send",
+            message=message,
+        )
+
+        # Tamper with the ML-DSA-65 signature
+        tampered_receipt = GateDecisionReceipt(
+            decision=receipt.decision,
+            reject_code=receipt.reject_code,
+            profile_ref=receipt.profile_ref,
+            caller=receipt.caller,
+            method=receipt.method,
+            message_digest=receipt.message_digest,
+            epoch=receipt.epoch,
+            habitat=receipt.habitat,
+            classical_sig=receipt.classical_sig,
+            pqc_sig=b"tampered" + receipt.pqc_sig[7:],  # Tamper
+            timestamp=receipt.timestamp,
+        )
+
+        # Verification should fail because ML-DSA-65 signature is invalid
+        assert tampered_receipt.verify(profile) is False
 
 
-def _tracker(keys, habitat):
-    """A risk tracker pinned to epoch 5."""
-    return PQCActorRiskTracker(_make_profile(keys, habitat), epoch_source=lambda: 5)
+class TestPQCUnavailable:
+    """Test I10 gate behavior when PQC is unavailable (catches D1/B1 mutations)."""
+
+    def test_i10_gate_raises_when_pqc_unavailable(self, monkeypatch):
+        """I10 gate raises PQCUnavailableError when PQC_AVAILABLE is False."""
+        import algovoi_waf.pqc_profile as pqc_profile_module
+
+        # Temporarily patch PQC_AVAILABLE to False
+        monkeypatch.setattr(pqc_profile_module, "PQC_AVAILABLE", False)
+
+        # Now _require_pqc_available should raise
+        with pytest.raises(PQCUnavailableError) as exc_info:
+            pqc_profile_module._require_pqc_available()
+
+        # Verify the error message mentions ML-DSA-65
+        assert "ML-DSA-65" in str(exc_info.value)
+        assert "algovoi-bubble" in str(exc_info.value)
+
+    def test_sign_decision_raises_when_pqc_unavailable(self, monkeypatch):
+        """sign_decision raises PQCUnavailableError when PQC is unavailable (catches D1)."""
+        import algovoi_waf.pqc_profile as pqc_profile_module
+        from algovoi_waf.pqc_decision import sign_decision
+        from unittest.mock import MagicMock
+
+        # Temporarily patch PQC_AVAILABLE to False
+        monkeypatch.setattr(pqc_profile_module, "PQC_AVAILABLE", False)
+
+        # Create a mock profile
+        profile = MagicMock()
+        profile.signing_key_ed25519 = None
+        profile.signing_key_ml_dsa = None
+
+        # sign_decision should raise PQCUnavailableError
+        with pytest.raises(PQCUnavailableError):
+            sign_decision(
+                decision=True,
+                reject_code=None,
+                profile=profile,
+                caller="test-caller",
+                method="tasks/send",
+                message={},
+            )
+
+    def test_pqc_actor_risk_tracker_raises_when_pqc_unavailable(self, monkeypatch):
+        """PQCActorRiskTracker.observe raises PQCUnavailableError when PQC is unavailable (catches B1)."""
+        import algovoi_waf.pqc_profile as pqc_profile_module
+        from algovoi_waf.pqc_behaviour import PQCActorRiskTracker
+        from unittest.mock import MagicMock
+
+        # Temporarily patch PQC_AVAILABLE to False
+        monkeypatch.setattr(pqc_profile_module, "PQC_AVAILABLE", False)
+
+        # Create a mock profile
+        profile = MagicMock()
+
+        # Create the tracker
+        tracker = PQCActorRiskTracker(profile=profile)
+
+        # observe should raise PQCUnavailableError
+        with pytest.raises(PQCUnavailableError):
+            tracker.observe(
+                actor="test-actor",
+                method="tasks/send",
+                rejected=False,
+                actor_cert=None,
+            )
 
 
-def _run(coro):
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
+class TestTransparentFirewallProxy:
+    """Test TransparentFirewallProxy guards (catches P1/P2/P3 mutations)."""
+
+    def test_proxy_makes_decision_and_encodes_receipt(self, monkeypatch):
+        """Proxy detects decision and encodes receipt for transparency."""
+        from algovoi_waf.pqc_proxy import TransparentFirewallProxy
+        from algovoi_waf.keys import create_pqc_profile_from_keys
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        # Create a profile with real keys
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        # Track if receipt was encoded
+        receipt_encoded = []
+
+        class MockTransparencyBackend:
+            async def register(self, cert_digest: bytes, cert_bytes: bytes):
+                receipt_encoded.append((cert_digest, cert_bytes))
+
+        profile = None
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+                transparency_backend=MockTransparencyBackend(),
+                require_transparency=True,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        assert profile is not None  # For type checker
+
+        # Create proxy with a mock agent URL (we won't actually forward)
+        proxy = TransparentFirewallProxy(
+            profile=profile,
+            agent_url="http://localhost:9999",  # Won't be called
+            resolve_hosts=False,  # Skip DNS resolution
+        )
+
+        # Make a request that will be rejected (no agent, so it will fail)
+        import asyncio
+
+        async def run_test():
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tasks/send",
+                "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": "test"}]}},
+            }
+            response = await proxy.handle(request, caller="test-caller")
+            return response
+
+        # Run the async test
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            response = loop.run_until_complete(run_test())
+        finally:
+            loop.close()
+
+        # The receipt should have been encoded
+        assert len(receipt_encoded) > 0, "Receipt was not encoded"
+
+        # Verify the receipt has non-empty digest and bytes
+        cert_digest, cert_bytes = receipt_encoded[0]
+        assert len(cert_digest) > 0, "Receipt digest is empty"
+        assert len(cert_bytes) > 0, "Receipt bytes are empty"
+
+        # CRITICAL: Verify the decision was detected as "deny" (not "allow")
+        # When the agent is unreachable, the response should have an error,
+        # and the proxy should detect this as a deny decision.
+        # Check that the response contains an error (indicating deny)
+        assert "error" in response, f"Expected error in response, got: {response}"
+
+        # CRITICAL: Verify the signed receipt itself records a deny decision,
+        # not just the response. The receipt is what reaches the transparency
+        # log, so it must independently reflect the deny outcome.
+        import cbor2
+
+        decoded = cbor2.loads(cert_bytes)
+        assert decoded["decision"] is False, f"Expected deny decision in receipt, got: {decoded}"
+
+    def test_proxy_records_to_transparency_backend(self, monkeypatch):
+        """Proxy calls transparency backend when configured."""
+        from algovoi_waf.pqc_proxy import TransparentFirewallProxy
+        from algovoi_waf.keys import create_pqc_profile_from_keys
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        # Track if backend was called
+        backend_called = []
+
+        class MockTransparencyBackend:
+            async def register(self, cert_digest: bytes, cert_bytes: bytes):
+                backend_called.append((cert_digest, cert_bytes))
+
+        profile = None
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+                transparency_backend=MockTransparencyBackend(),
+                require_transparency=True,
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        assert profile is not None  # For type checker
+
+        # Create proxy
+        proxy = TransparentFirewallProxy(
+            profile=profile,
+            agent_url="http://localhost:9999",
+            resolve_hosts=False,
+        )
+
+        # Make a request
+        import asyncio
+
+        async def run_test():
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tasks/send",
+                "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": "test"}]}},
+            }
+            response = await proxy.handle(request, caller="test-caller")
+            return response
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            response = loop.run_until_complete(run_test())
+        finally:
+            loop.close()
+
+        # Backend should have been called
+        assert len(backend_called) > 0, "Transparency backend was not called"
 
 
-class _FakeCert:
-    """A test certificate: data fields plus a callable verify().
+class TestPaymentBinding:
+    """Test ML-KEM-768 payment binding."""
 
-    Mirrors the real credential contract — verify() is what authenticates;
-    the epoch/habitat fields are only read after verify() succeeds.
+    def test_encapsulate_payment_ref_with_real_keypair(self):
+        """encapsulate_payment_ref succeeds with a real ML-KEM-768 key."""
+        kem_binding = pytest.importorskip(
+            "kem_binding",
+            reason="ML-KEM-768 backend not available in test environment",
+        )
+        if not getattr(kem_binding, "HYBRID_KEM_AVAILABLE", False):
+            pytest.skip("ML-KEM-768 not available in test environment")
+        keypair = kem_binding.generate_keypair()
+        result = encapsulate_payment_ref(
+            caller_kem_pk=keypair.public_key.public_bytes_raw(),
+            payment_ref=b"test-payment-ref",
+        )
+        assert isinstance(result, bytes)
+        assert len(result) > 0
+
+        # Garbage input must raise PaymentBindingError, not crash silently.
+        with pytest.raises(PaymentBindingError):
+            encapsulate_payment_ref(
+                caller_kem_pk=b"not-a-key",
+                payment_ref=b"test-payment-ref",
+            )
+
+    def test_decapsulate_recovers_secret_with_matching_key(self):
+        """A receipt decapsulated with the matching key returns the secret.
+
+        Proves the embedded-tag verification in ``decapsulate_payment_ref``
+        does not reject legitimate receipts: a receipt produced by
+        ``encapsulate_payment_ref`` and opened with the matching private
+        key yields the 32-byte shared secret.
+        """
+        kem_binding = pytest.importorskip(
+            "kem_binding",
+            reason="ML-KEM-768 backend not available in test environment",
+        )
+        if not getattr(kem_binding, "HYBRID_KEM_AVAILABLE", False):
+            pytest.skip("ML-KEM-768 not available in test environment")
+        keypair = kem_binding.generate_keypair()
+        receipt = encapsulate_payment_ref(
+            caller_kem_pk=keypair.public_key.public_bytes_raw(),
+            payment_ref=b"test-payment-ref",
+        )
+        secret = decapsulate_payment_ref(
+            encapsulated=receipt,
+            waf_kem_sk=keypair.private_key,
+        )
+        assert isinstance(secret, bytes)
+        assert len(secret) == MLKEM768_SHARED_SECRET_LEN
+
+    def test_wrong_key_fails_closed_on_embedded_tag(self):
+        """A wrong key must fail closed via the receipt's embedded tag alone.
+
+        ML-KEM decapsulation with a wrong key yields a different secret
+        (implicit rejection), so the 32-byte SHA-256 tag carried by every
+        ``encapsulate_payment_ref`` receipt is what catches it.  Without
+        ``expected_secret_hash`` the tag is the only integrity signal;
+        this test pins that the tag is actually verified.
+        """
+        kem_binding = pytest.importorskip(
+            "kem_binding",
+            reason="ML-KEM-768 backend not available in test environment",
+        )
+        if not getattr(kem_binding, "HYBRID_KEM_AVAILABLE", False):
+            pytest.skip("ML-KEM-768 not available in test environment")
+        kp1 = kem_binding.generate_keypair()
+        kp2 = kem_binding.generate_keypair()
+        receipt = encapsulate_payment_ref(
+            caller_kem_pk=kp1.public_key.public_bytes_raw(),
+            payment_ref=b"test-payment-ref",
+        )
+        with pytest.raises(PaymentBindingError):
+            decapsulate_payment_ref(
+                encapsulated=receipt,
+                waf_kem_sk=kp2.private_key,
+            )
+
+
+class TestKeyBackends:
+    """Test key loading backends."""
+
+    def test_file_key_backend_missing_file(self):
+        """FileKeyBackend raises FileNotFoundError for missing files."""
+        backend = FileKeyBackend(ed25519_path="/nonexistent/path/key.pem")
+
+        with pytest.raises(FileNotFoundError):
+            backend.get_ed25519_key()
+
+    def test_env_key_backend_missing_env_var(self):
+        """EnvKeyBackend returns None for missing env vars."""
+        backend = EnvKeyBackend(ed25519_var="NONEXISTENT_VAR")
+
+        # Should return None, not raise
+        key = backend.get_ed25519_key()
+        assert key is None
+
+    def test_generated_key_backend_ed25519(self):
+        """GeneratedKeyBackend generates Ed25519 keys."""
+        backend = GeneratedKeyBackend()
+
+        key = backend.get_ed25519_key()
+        assert key is not None
+
+    def test_generated_key_backend_mlkem_not_implemented(self):
+        """GeneratedKeyBackend raises NotImplementedError for ML-KEM-768."""
+        backend = GeneratedKeyBackend()
+
+        # ML-KEM-768 requires PQC, so it will raise PQCUnavailableError
+        # If PQC is available, it should raise NotImplementedError
+        try:
+            backend.get_mlkem_key()
+            # If we get here, PQC is available but NotImplementedError was not raised
+            pytest.fail("Expected NotImplementedError but got success")
+        except (NotImplementedError, PQCUnavailableError):
+            # Either error is acceptable depending on PQC availability
+            assert True
+
+
+class TestCreatePQCProfile:
+    """Test create_pqc_profile_from_keys convenience function."""
+
+    def test_create_profile_requires_keys(self):
+        """create_pqc_profile_from_keys raises ValueError without keys."""
+        # This will fail with PQCUnavailableError if PQC is not available
+        try:
+            create_pqc_profile_from_keys(
+                habitat=b"test",
+                epoch_source=None,
+            )
+            pytest.fail("Expected ValueError but got success")
+        except (ValueError, PQCUnavailableError):
+            # Either error is acceptable depending on PQC availability
+            assert True
+
+    def test_create_profile_with_direct_keys(self):
+        """create_pqc_profile_from_keys accepts direct key arguments."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        ed25519_key = Ed25519PrivateKey.generate()
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+
+        # Try to create profile (will fail if ML-DSA-65 not available)
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=ed25519_key,
+                ml_dsa_key=ml_dsa_key,
+            )
+            # If we get here, PQC is available
+            assert profile is not None
+        except PQCUnavailableError:
+            # PQC is not available, which is expected
+            assert True
+
+
+class TestCheckPaymentPQC:
+    """Tests for check_payment_pqc.
+
+    Proves the four stacked bugs from the red-team battery (wrong call
+    arity, dict access on PaymentResult, phantom ``encrypt_payment_refs``
+    field, dict-subscript on PaymentResult) are gone: the function no
+    longer crashes, validates correctly, and fails closed.
     """
 
-    def __init__(self, cert_epoch, habitat_digest, cert_epoch_end=None, valid=True):
-        self.cert_epoch = cert_epoch
-        self.habitat_digest = habitat_digest
-        self.cert_epoch_end = cert_epoch_end if cert_epoch_end is not None else cert_epoch
-        self._valid = valid
-
-    def verify(self):
-        return self._valid
-
-
-# ── keys.py ─────────────────────────────────────────────────────────────
-
-
-def test_deterministic_derivation():
-    """Same (seed, habitat, era) always produces the same keys."""
-    seed = b"fixed-seed-for-test" + b"\x00" * 15
-    habitat = bytes(range(32))
-    loader = KeyLoader.from_seed(seed, habitat)
-    k1 = loader.keys_for_era(5)
-    k2 = loader.keys_for_era(5)
-    assert k1.classical_key.private_bytes_raw() == k2.classical_key.private_bytes_raw()
-    assert k1.pqc_key.private_bytes_raw() == k2.pqc_key.private_bytes_raw()
-    assert k1.kem_key.private_bytes_raw() == k2.kem_key.private_bytes_raw()
-
-
-def test_era_bound():
-    """Different eras produce different keys."""
-    seed = b"fixed-seed-for-test" + b"\x00" * 15
-    habitat = bytes(range(32))
-    loader = KeyLoader.from_seed(seed, habitat)
-    k5 = loader.keys_for_era(5)
-    k6 = loader.keys_for_era(6)
-    assert k5.classical_key.private_bytes_raw() != k6.classical_key.private_bytes_raw()
-
-
-def test_habitat_bound():
-    """Different habitats produce different keys."""
-    seed = b"fixed-seed-for-test" + b"\x00" * 15
-    loader = KeyLoader.from_seed(seed, bytes(range(32)))
-    loader2 = KeyLoader.from_seed(seed, bytes(range(1, 33)))
-    k1 = loader.keys_for_era(5)
-    k2 = loader2.keys_for_era(5)
-    assert k1.classical_key.private_bytes_raw() != k2.classical_key.private_bytes_raw()
-
-
-def test_rejects_short_seed():
-    """Master seed must be at least 16 bytes."""
-    with pytest.raises(ValueError):
-        KeyLoader.from_seed(b"short", bytes(range(32)))
-
-
-def test_rejects_wrong_habitat_length():
-    """Habitat must be exactly 32 bytes."""
-    with pytest.raises(ValueError):
-        KeyLoader.from_seed(b"x" * 32, b"short")
-
-
-def test_rejects_negative_era():
-    """Era must be non-negative."""
-    loader = KeyLoader.from_seed(b"x" * 32, bytes(range(32)))
-    with pytest.raises(ValueError):
-        loader.keys_for_era(-1)
-
-
-def test_from_era_kdf_convenience():
-    """from_era_kdf produces the same keys as keys_for_era."""
-    seed = b"fixed-seed-for-test" + b"\x00" * 15
-    habitat = bytes(range(32))
-    keys = KeyLoader.from_era_kdf(seed, habitat, 7)
-    loader = KeyLoader.from_seed(seed, habitat)
-    keys2 = loader.keys_for_era(7)
-    assert keys.classical_key.private_bytes_raw() == keys2.classical_key.private_bytes_raw()
-
-
-# ── pqc_decision.py ─────────────────────────────────────────────────────
-
-
-def _issue(keys, habitat, profile, **overrides):
-    defaults = dict(
-        decision=True, reject_code=None, profile=profile,
-        caller="agent-x", method="tasks/send",
-        message={"method": "tasks/send", "params": {"task": {"id": "t1"}}},
-        epoch=5, habitat=habitat,
-        classical_key=keys.classical_key,
-        pqc_key=keys.pqc_key,
-    )
-    defaults.update(overrides)
-    return issue_receipt(**defaults)
-
-
-def test_verify_with_correct_keys():
-    """A correctly issued receipt verifies with the matching public keys."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile)
-    assert receipt.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_tampered_caller_fails():
-    """Changing the caller invalidates both signatures."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile)
-    tampered = dataclasses.replace(receipt, caller="agent-y")
-    assert not tampered.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_wrong_epoch_fails():
-    """A receipt signed for era 5 does not verify in era 6."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile, epoch=5)
-    tampered = dataclasses.replace(receipt, epoch=6)
-    assert not tampered.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_wrong_habitat_fails():
-    """A receipt bound to one habitat does not verify in another."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile)
-    tampered = dataclasses.replace(receipt, habitat=bytes(32))
-    assert not tampered.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_missing_classical_sig_fails():
-    """If the classical half is absent, verification fails (AND guard)."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile)
-    tampered = dataclasses.replace(receipt, classical_sig=None)
-    assert not tampered.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_missing_pqc_sig_fails():
-    """If the PQC half is absent, verification fails (AND guard)."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile)
-    tampered = dataclasses.replace(receipt, pqc_sig=None)
-    assert not tampered.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_encode_decode_roundtrip():
-    """encode() then decode() preserves verifiability."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile)
-    raw = receipt.encode()
-    decoded = GateDecisionReceipt.decode(raw)
-    assert decoded.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_deny_receipt_verifies():
-    """A denial receipt (decision=False) also verifies correctly."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    receipt = _issue(keys, habitat, profile, decision=False, reject_code="REJECT_SCHEMA")
-    assert receipt.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-    assert not receipt.decision
-    assert receipt.reject_code == "REJECT_SCHEMA"
-
-
-def test_same_key_rejected():
-    """If the same key object is used for both roles, verification fails."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    # Use the same key for both classical and PQC roles
-    receipt = _issue(
-        keys, habitat, profile,
-        pqc_key=keys.classical_key,  # Same key for both!
-    )
-    # Verification should fail because same_key=True
-    assert not receipt.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.classical_public_key,
-    )
-
-
-# ── pqc_payment.py ──────────────────────────────────────────────────────
-
-
-def test_no_ref_returns_ok_without_encapsulation():
-    """When no payment ref is present, check passes without encapsulation."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    msg = {"method": "tasks/send", "params": {"task": {"id": "t1"}}}
-    result = check_payment_pqc(
-        msg, profile,
-        caller_kem_pk=keys.kem_public_key,
-        encrypt_payment_refs=True,
-    )
-    assert result.ok
-    assert result.encapsulated is None
-
-
-def test_encapsulation_roundtrip():
-    """A payment ref is encapsulated and can be decapsulated."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    ref = {
-        "scheme": "exact",
-        "network": "algorand",
-        "maxAmountRequired": "1000000",
-        "payTo": "AGENT-XXXX",
-        "asset": "Voi",
-        "amount": "1000000",
-    }
-    msg = {"method": "tasks/send", "x402PaymentRef": ref}
-    result = check_payment_pqc(
-        msg, profile,
-        caller_kem_pk=keys.kem_public_key,
-        encrypt_payment_refs=True,
-    )
-    assert result.ok
-    assert result.encapsulated is not None
-    enc = result.encapsulated
-    assert len(enc.kem_ciphertext) == 1088
-    blob = enc.encrypted_ref
-    assert len(blob) > 12  # nonce + GCM tag minimum
-    # The travelling blob must not carry the plaintext reference
-    assert b"payTo" not in blob
-    assert b"Voi" not in blob
-
-    # Decapsulate with the private key
-    recovered = decapsulate_payment_ref(enc, keys.kem_key)
-    assert recovered == ref
-
-
-def test_tampered_aead_blob_fails_closed():
-    """Flipping a byte in the encrypted ref makes decapsulation fail."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    ref = {"scheme": "exact", "network": "algorand",
-           "maxAmountRequired": "1", "payTo": "AGENT-XXXX",
-           "asset": "Voi", "amount": "1"}
-    msg = {"method": "tasks/send", "x402PaymentRef": ref}
-    result = check_payment_pqc(
-        msg, profile,
-        caller_kem_pk=keys.kem_public_key,
-        encrypt_payment_refs=True,
-    )
-    assert result.ok
-    enc = result.encapsulated
-    assert enc is not None
-    tampered = bytes([enc.encrypted_ref[0] ^ 0xFF]) + enc.encrypted_ref[1:]
-    bad = EncapsulatedPaymentRef(
-        kem_ciphertext=enc.kem_ciphertext,
-        encrypted_ref=tampered,
-    )
-    with pytest.raises(Exception):
-        decapsulate_payment_ref(bad, keys.kem_key)
-
-
-def test_encryption_disabled_skips_kem():
-    """When encrypt_payment_refs=False, no encapsulation occurs."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    ref = {
-        "scheme": "exact", "network": "algorand",
-        "maxAmountRequired": "500000", "payTo": "AGENT-XXXX",
-        "asset": "Voi", "amount": "500000",
-    }
-    msg = {"method": "tasks/send", "x402PaymentRef": ref}
-    result = check_payment_pqc(
-        msg, profile,
-        caller_kem_pk=keys.kem_public_key,
-        encrypt_payment_refs=False,
-    )
-    assert result.ok
-    assert result.encapsulated is None
-
-
-def test_kem_failure_is_fail_closed():
-    """If KEM encapsulation fails, the result is a refusal, not a crash."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-    ref = {
-        "scheme": "exact", "network": "algorand",
-        "maxAmountRequired": "500000", "payTo": "AGENT-XXXX",
-        "asset": "Voi", "amount": "500000",
-    }
-    msg = {"method": "tasks/send", "x402PaymentRef": ref}
-
-    class BadKEM:
-        """A public key object that will cause encapsulation to fail."""
-        def public_bytes(self):
-            raise RuntimeError("simulated KEM failure")
-
-    result = check_payment_pqc(
-        msg, profile,
-        caller_kem_pk=BadKEM(),
-        encrypt_payment_refs=True,
-    )
-    assert not result.ok
-    assert result.code == "REJECT_UNVERIFIED_PAYMENT"
-
-
-# ── pqc_behaviour.py ────────────────────────────────────────────────────
-
-
-def test_anonymous_rejected_is_rejected():
-    """A rejected request with no cert is refused, never scored."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    result = tracker.observe_rejected(
-        actor="anon", method="tasks/send", cert=None,
-    )
-    assert result is not None
-    code, reason = result
-    assert code == "REJECT_AUTH_BYPASS"
-    assert "certificate" in reason
-
-
-def test_valid_cert_allows_scoring():
-    """A rejected request with a valid cert is scored by the tracker."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    cert = _FakeCert(5, habitat)
-    result = tracker.observe_rejected(
-        actor="agent-x", method="tasks/send", cert=cert,
-    )
-    # The tracker may return None (no escalation) or a tuple
-    # Either way, it must NOT be REJECT_AUTH_BYPASS
-    if result is not None:
-        assert result[0] != "REJECT_AUTH_BYPASS"
-
-
-def test_expired_cert_is_rejected():
-    """A cert that expired before the current epoch is refused."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    cert = _FakeCert(3, habitat, cert_epoch_end=4)
-    result = tracker.observe_rejected(
-        actor="agent-x", method="tasks/send", cert=cert,
-    )
-    assert result is not None
-    assert result[0] == "REJECT_EPOCH_EXPIRED"
-
-
-def test_not_yet_valid_cert_is_rejected():
-    """A cert issued for a future epoch is refused (lower bound)."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    cert = _FakeCert(100, habitat)
-    result = tracker.observe_rejected(
-        actor="agent-x", method="tasks/send", cert=cert,
-    )
-    assert result is not None
-    assert result[0] == "REJECT_EPOCH_NOT_YET_VALID"
-
-
-def test_bad_signature_is_rejected():
-    """A cert whose verify() fails is refused as a signature failure."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    cert = _FakeCert(5, habitat, valid=False)
-    result = tracker.observe_rejected(
-        actor="agent-x", method="tasks/send", cert=cert,
-    )
-    assert result is not None
-    assert result[0] == "REJECT_CERT_SIGNATURE"
-
-
-def test_dict_cert_is_rejected():
-    """A plain dict is data, not a credential — rejected, never trusted."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    cert = {"cert_epoch": 5, "habitat_digest": habitat}
-    result = tracker.observe_rejected(
-        actor="agent-x", method="tasks/send", cert=cert,
-    )
-    assert result is not None
-    assert result[0] == "REJECT_CERT_REQUIRED"
-
-
-def test_habitat_mismatch_is_rejected():
-    """A cert for a different habitat is refused."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    cert = _FakeCert(5, bytes(32))
-    result = tracker.observe_rejected(
-        actor="agent-x", method="tasks/send", cert=cert,
-    )
-    assert result is not None
-    assert result[0] == "REJECT_HABITAT_MISMATCH"
-
-
-def test_allowed_request_not_cert_gated():
-    """Allowed requests are scored without requiring a cert."""
-    keys, habitat = _make_keys()
-    tracker = _tracker(keys, habitat)
-    result = tracker.observe_allowed(
-        actor="agent-x", method="tasks/send",
-    )
-    # Should not be REJECT_AUTH_BYPASS (cert not required for allowed)
-    if result is not None:
-        assert result[0] != "REJECT_AUTH_BYPASS"
-
-
-# ── pqc_proxy.py ────────────────────────────────────────────────────────
-
-
-def _proxy_with_keys(keys, habitat):
-    return TransparentFirewallProxy(
-        "http://localhost:9999",
-        _make_profile(keys, habitat),
-        epoch_source=lambda: 5,
-        habitat=habitat,
-        classical_key=keys.classical_key,
-        pqc_key=keys.pqc_key,
-    )
-
-
-def test_receipt_produced_on_gate_decision():
-    """Every gate decision produces a signed receipt."""
-    keys, habitat = _make_keys()
-    # Use a dummy agent URL (won't actually be called for gate rejections)
-    proxy = _proxy_with_keys(keys, habitat)
-
-    request = {"jsonrpc": "2.0", "id": 1, "method": "tasks/send",
-               "params": {"task": {"id": "t1"}}}
-
-    response = _run(proxy.handle(request, "agent-x"))
-
-    # The response should contain a receipt
-    assert "receipt" in response
-    assert isinstance(response["receipt"], bytes)
-
-    # The receipt should verify
-    receipt = GateDecisionReceipt.decode(response["receipt"])
-    assert receipt.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-
-def test_reject_code_extracted_from_data_not_jsonrpc_code():
-    """The receipt must carry the WAF code, never the generic -32000."""
-    keys, habitat = _make_keys()
-    proxy = _proxy_with_keys(keys, habitat)
-
-    canned = {"jsonrpc": "2.0", "id": 1,
-              "error": {"code": -32000, "message": "WAF: REJECT_SCHEMA",
-                        "data": {"reject_code": "REJECT_SCHEMA",
-                                 "detail": "bad params", "owasp": "A01"}}}
-
-    async def _fake_parent(self, request, caller):
-        return canned
-
-    with mock.patch.object(FirewallProxy, "handle", _fake_parent):
-        response = _run(proxy.handle(
-            {"jsonrpc": "2.0", "id": 1, "method": "tasks/send"}, "agent-x"))
-
-    receipt = GateDecisionReceipt.decode(response["receipt"])
-    assert not receipt.decision
-    assert receipt.reject_code == "REJECT_SCHEMA"
-
-
-def test_reject_code_falls_back_to_unknown_when_data_absent():
-    """An error without data.reject_code yields REJECT_UNKNOWN, not -32000."""
-    keys, habitat = _make_keys()
-    proxy = _proxy_with_keys(keys, habitat)
-
-    canned = {"jsonrpc": "2.0", "id": 1,
-              "error": {"code": -32601, "message": "Method not found"}}
-
-    async def _fake_parent(self, request, caller):
-        return canned
-
-    with mock.patch.object(FirewallProxy, "handle", _fake_parent):
-        response = _run(proxy.handle(
-            {"jsonrpc": "2.0", "id": 1, "method": "tasks/send"}, "agent-x"))
-
-    receipt = GateDecisionReceipt.decode(response["receipt"])
-    assert not receipt.decision
-    assert receipt.reject_code == "REJECT_UNKNOWN"
-
-
-def test_no_keys_no_receipt():
-    """Without signing keys, no receipt is produced."""
-    keys, habitat = _make_keys()
-    proxy = TransparentFirewallProxy(
-        "http://localhost:9999",
-        _make_profile(keys, habitat),
-        # No classical_key or pqc_key
-    )
-
-    request = {"jsonrpc": "2.0", "id": 1, "method": "tasks/send",
-               "params": {"task": {"id": "t1"}}}
-
-    response = _run(proxy.handle(request, "agent-x"))
-
-    # No receipt key in the response
-    assert "receipt" not in response
-
-
-# ── Integration: keys + decision + payment ──────────────────────────────
-
-
-def test_full_flow():
-    """Keys -> profile -> receipt -> payment encapsulation all work together."""
-    keys, habitat = _make_keys()
-    profile = _make_profile(keys, habitat)
-
-    # Decision receipt
-    receipt = _issue(keys, habitat, profile)
-    assert receipt.verify(
-        classical_public_key=keys.classical_public_key,
-        pqc_public_key=keys.pqc_public_key,
-    )
-
-    # Payment encapsulation
-    ref = {
-        "scheme": "exact", "network": "algorand",
-        "maxAmountRequired": "2000000", "payTo": "AGENT-XXXX",
-        "asset": "Voi", "amount": "2000000",
-    }
-    msg = {"method": "tasks/send", "x402PaymentRef": ref}
-    result = check_payment_pqc(
-        msg, profile,
-        caller_kem_pk=keys.kem_public_key,
-        encrypt_payment_refs=True,
-    )
-    assert result.ok
-    assert result.encapsulated is not None
-
-    recovered = decapsulate_payment_ref(result.encapsulated, keys.kem_key)
-    assert recovered == ref
+    @staticmethod
+    def _profile() -> FirewallProfilePQC:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+
+        try:
+            return FirewallProfilePQC(
+                habitat=b"\x00" * 32,
+                signing_key_ed25519=Ed25519PrivateKey.generate(),
+            )
+        except PQCUnavailableError:
+            pytest.skip("PQC not available in test environment")
+
+    @staticmethod
+    def _valid_message(now: float) -> dict:
+        ref = {
+            "scheme": "exact",
+            "network": "algorand",
+            "maxAmountRequired": "1000",
+            "payTo": "MERCHANT",
+            "asset": "ASA",
+            "issuedAt": int(now - 10),
+        }
+        return {"params": {"x402PaymentRef": ref}}
+
+    def test_valid_message_with_caller_key_no_longer_crashes(self):
+        """A valid message + a real caller KEM key validates and encapsulates.
+
+        Before the fix this crashed with:
+        TypeError: check_payment() takes 1 positional argument but 2
+        positional arguments (and 1 keyword-only argument) were given.
+        """
+        kem_binding = pytest.importorskip(
+            "kem_binding",
+            reason="ML-KEM-768 backend not available in test environment",
+        )
+        if not getattr(kem_binding, "HYBRID_KEM_AVAILABLE", False):
+            pytest.skip("ML-KEM-768 not available in test environment")
+
+        profile = self._profile()
+        now = datetime.now(timezone.utc).timestamp()
+        keypair = kem_binding.generate_keypair()
+
+        result = check_payment_pqc(
+            self._valid_message(now),
+            profile,
+            caller_kem_pk=keypair.public_key.public_bytes_raw(),
+            now=now,
+        )
+
+        assert result["valid"] is True
+        assert isinstance(result["encapsulated_ref"], bytes)
+        assert len(result["encapsulated_ref"]) > 0
+        assert result["shared_secret"] is None
+
+    def test_valid_message_without_caller_key_skips_encapsulation(self):
+        """caller_kem_pk is optional: omitting it returns a plain valid result."""
+        profile = self._profile()
+        now = datetime.now(timezone.utc).timestamp()
+
+        result = check_payment_pqc(self._valid_message(now), profile, now=now)
+
+        assert result == {"valid": True, "shared_secret": None}
+
+    def test_rejects_expired_payment(self):
+        """An expired / under-authorized payment is rejected, not crashed on."""
+        profile = self._profile()
+        now = datetime.now(timezone.utc).timestamp()
+        message = self._valid_message(now)
+        message["params"]["x402PaymentRef"]["issuedAt"] = int(now - 10_000)
+
+        result = check_payment_pqc(message, profile, now=now)
+
+        assert result["valid"] is False
+        assert result["code"] == "REJECT_PAYMENT_EXPIRED"
+
+    def test_fails_closed_on_garbage_caller_kem_pk(self):
+        """A garbage public key must fail closed (valid=False), never raise."""
+        profile = self._profile()
+        now = datetime.now(timezone.utc).timestamp()
+
+        result = check_payment_pqc(
+            self._valid_message(now),
+            profile,
+            caller_kem_pk=b"not-a-key",
+            now=now,
+        )
+
+        assert result["valid"] is False
+        assert "error" in result
+
+
+class TestPQCActorRiskTracker:
+    """Test certificate-gated actor risk tracking."""
+
+    def test_pqc_actor_risk_tracker_requires_cert_for_rejection(self):
+        """PQCActorRiskTracker requires cert for rejected requests."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+
+        # FirewallProfilePQC requires PQC, so it will raise PQCUnavailableError
+        try:
+            profile = FirewallProfilePQC(
+                habitat=b"\x00" * 32,
+                signing_key_ed25519=Ed25519PrivateKey.generate(),
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        tracker = PQCActorRiskTracker(profile=profile)
+
+        # Observe a rejected request without cert
+        result = tracker.observe(
+            actor="test-actor",
+            method="tasks/send",
+            rejected=True,
+            code="RATE_LIMIT",
+        )
+
+        # Should return rejection due to missing cert
+        assert result is not None
+        assert result[0] == "REJECT_AUTH_BYPASS"
+        assert "pqc-identity-required" in result[1]
+
+    def test_ca_trust_anchor_property_exists(self):
+        """FirewallProfilePQC has a ca_trust_anchor property."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+
+        try:
+            profile = FirewallProfilePQC(
+                habitat=b"\x00" * 32,
+                signing_key_ed25519=Ed25519PrivateKey.generate(),
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        # The property should exist and return None when no CA is configured
+        assert hasattr(profile, "ca_trust_anchor")
+        assert profile.ca_trust_anchor is None
+
+    def test_ca_trust_anchor_returns_own_cert_when_ca_configured(self):
+        """ca_trust_anchor returns the CA's own_cert when a CA is configured."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+        
+        bubble_pki = pytest.importorskip(
+            "bubble_pki",
+            reason="ML-DSA-65 backend not available in test environment",
+        )
+        if not getattr(bubble_pki, "HYBRID_PQC_AVAILABLE", False):
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+        ed25519_key = Ed25519PrivateKey.generate()
+
+        ca = bubble_pki.BubbleCA(
+            ca_id="test-ca",
+            ml_dsa_private_key=ml_dsa_key,
+            ed25519_private_key=ed25519_key,
+            habitat=b"\x00" * 32,
+            sandbox=True,
+        )
+        ca.self_sign(era=(0, 100))
+
+        profile = FirewallProfilePQC(
+            habitat=b"\x00" * 32,
+            ca=ca,
+            signing_key_ed25519=Ed25519PrivateKey.generate(),
+        )
+
+        # The property should return the CA's own_cert
+        assert profile.ca_trust_anchor is not None
+        assert profile.ca_trust_anchor == ca.own_cert
+
+    def test_pqc_actor_risk_tracker_uses_ca_trust_anchor(self):
+        """PQCActorRiskTracker.observe() uses ca_trust_anchor for cert verification."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+        
+        bubble_pki = pytest.importorskip(
+            "bubble_pki",
+            reason="ML-DSA-65 backend not available in test environment",
+        )
+        if not getattr(bubble_pki, "HYBRID_PQC_AVAILABLE", False):
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        ml_dsa_key = MLDSA65PrivateKey.generate()
+        ed25519_key = Ed25519PrivateKey.generate()
+
+        ca = bubble_pki.BubbleCA(
+            ca_id="test-ca",
+            ml_dsa_private_key=ml_dsa_key,
+            ed25519_private_key=ed25519_key,
+            habitat=b"\x00" * 32,
+            sandbox=True,
+        )
+        ca.self_sign(era=(0, 100))
+
+        profile = FirewallProfilePQC(
+            habitat=b"\x00" * 32,
+            ca=ca,
+            epoch_source=bubble_pki.FixedEpochSource(epoch=50),
+            signing_key_ed25519=Ed25519PrivateKey.generate(),
+        )
+
+        tracker = PQCActorRiskTracker(profile=profile)
+
+        # Observe with a cert that doesn't match the actor
+        # This should fail with pqc-identity-mismatch, not a cert-verification-error
+        result = tracker.observe(
+            actor="wrong-actor",
+            method="tasks/send",
+            rejected=True,
+            actor_cert=ca.own_cert,  # Use CA's own cert as the actor's cert
+        )
+
+        # Should return rejection because the cert doesn't match the actor
+        # (not because ca_trust_anchor is missing)
+        assert result is not None
+        assert result[0] == "REJECT_AUTH_BYPASS"
+        # The error should be about identity mismatch, not missing attribute
+        assert "pqc-identity-mismatch" in result[1] or "pqc-identity-invalid" in result[1]

@@ -104,22 +104,37 @@ def test_readme_lists_every_test_file() -> None:
 
 
 def _count_tests(path: pathlib.Path) -> int:
-    """Count what pytest would collect in one module: top-level test_* callables."""
+    """Count what pytest would collect in one module.
+
+    pytest collects top-level ``test_*`` callables and the ``test_*`` methods of
+    ``Test*`` classes (its default ``python_classes``), multiplying each by its
+    parametrize marks.  Counting only the top level under-reports a class-based
+    suite to zero, so both forms are walked here and the derived README figures
+    keep matching what the runner actually collects.
+    """
     spec = importlib.util.spec_from_file_location(f"_count_{path.stem}", path)
     assert spec is not None and spec.loader is not None, f"cannot load {path}"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
+    def _cases(fn) -> int:
+        cases = 1
+        # Stacked parametrize marks multiply: pytest collects one case per
+        # combination, so the derived README figures must count cases, not
+        # callables.
+        for mark in getattr(fn, "pytestmark", []):
+            if getattr(mark, "name", None) == "parametrize" and len(mark.args) > 1:
+                cases *= len(list(mark.args[1]))
+        return cases
+
     total = 0
     for name, value in vars(module).items():
         if name.startswith("test_") and callable(value):
-            cases = 1
-            # Stacked parametrize marks multiply: pytest collects one case per
-            # combination, so the derived README figures must count cases, not
-            # callables.
-            for mark in getattr(value, "pytestmark", []):
-                if getattr(mark, "name", None) == "parametrize" and len(mark.args) > 1:
-                    cases *= len(list(mark.args[1]))
-            total += cases
+            total += _cases(value)
+        elif isinstance(value, type) and name.startswith("Test"):
+            for attr_name, attr in vars(value).items():
+                if attr_name.startswith("test_") and callable(attr):
+                    total += _cases(attr)
     return total
 
 
