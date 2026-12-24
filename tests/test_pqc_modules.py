@@ -281,6 +281,95 @@ class TestGateDecision:
         # Verification should fail because ML-DSA-65 signature is invalid
         assert tampered_receipt.verify(profile) is False
 
+    def _hybrid_profile(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from cryptography.hazmat.primitives.asymmetric.mldsa import (
+            MLDSA65PrivateKey,
+        )
+
+        try:
+            return create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32,
+                epoch_source=None,
+                ed25519_key=Ed25519PrivateKey.generate(),
+                ml_dsa_key=MLDSA65PrivateKey.generate(),
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+    def test_relabelled_receipt_does_not_verify(self):
+        """Every signed field is bound: relabelling any of them invalidates verify()."""
+        from dataclasses import replace
+
+        profile = self._hybrid_profile()
+        assert profile is not None  # the helper's pytest.skip is NoReturn
+        message = {"method": "payments/authorize", "params": {}}
+        receipt = sign_decision(
+            decision=False,
+            reject_code="REJECT_SSRF_URL",
+            profile=profile,
+            caller="merchant-1",
+            method="payments/authorize",
+            message=message,
+        )
+        assert receipt.verify(profile) is True
+        for change in ({"decision": True, "reject_code": None},
+                       {"caller": "mallory"},
+                       {"method": "tasks/cancel"},
+                       {"timestamp": receipt.timestamp + 1}):
+            relabelled = replace(receipt, **change)
+            assert relabelled.verify(profile) is False, change
+
+    def test_single_key_profile_cannot_sign_hybrid_receipt(self):
+        """A profile with only one signing key is refused by sign_decision()."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+
+        try:
+            _require_pqc_available()
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        profile = FirewallProfilePQC(
+            habitat=b"\x00" * 32,
+            signing_key_ed25519=Ed25519PrivateKey.generate(),
+        )
+        with pytest.raises(PQCUnavailableError) as exc_info:
+            sign_decision(
+                decision=True,
+                reject_code=None,
+                profile=profile,
+                caller="test-caller",
+                method="tasks/send",
+                message={},
+            )
+        assert "both" in str(exc_info.value)
+
+    def test_verify_raises_when_pqc_unavailable(self, monkeypatch):
+        """verify() propagates the I10 refusal instead of answering False."""
+        import algovoi_waf.pqc_profile as pqc_profile_module
+        from unittest.mock import MagicMock
+
+        monkeypatch.setattr(pqc_profile_module, "PQC_AVAILABLE", False)
+        receipt = GateDecisionReceipt(
+            decision=True,
+            reject_code=None,
+            profile_ref="sha256:test",
+            caller="test-caller",
+            method="tasks/send",
+            message_digest=b"\x00" * 32,
+            epoch=1,
+            habitat=b"\x00" * 32,
+            classical_sig=b"\x00" * 64,
+            pqc_sig=b"\x00" * 64,
+            timestamp=1,
+        )
+        with pytest.raises(PQCUnavailableError):
+            receipt.verify(MagicMock())
+
 
 class TestPQCUnavailable:
     """Test I10 gate behavior when PQC is unavailable (catches D1/B1 mutations)."""
@@ -309,13 +398,15 @@ class TestPQCUnavailable:
         # Temporarily patch PQC_AVAILABLE to False
         monkeypatch.setattr(pqc_profile_module, "PQC_AVAILABLE", False)
 
-        # Create a mock profile
+        # Both signing keys are present, so the I10 gate is the ONLY reason
+        # to refuse: with the gate disabled sign_decision would return a
+        # receipt instead of raising.
         profile = MagicMock()
-        profile.signing_key_ed25519 = None
-        profile.signing_key_ml_dsa = None
+        profile.signing_key_ed25519 = MagicMock()
+        profile.signing_key_ml_dsa = MagicMock()
 
         # sign_decision should raise PQCUnavailableError
-        with pytest.raises(PQCUnavailableError):
+        with pytest.raises(PQCUnavailableError) as exc_info:
             sign_decision(
                 decision=True,
                 reject_code=None,
@@ -324,6 +415,7 @@ class TestPQCUnavailable:
                 method="tasks/send",
                 message={},
             )
+        assert "ML-DSA-65" in str(exc_info.value)
 
     def test_pqc_actor_risk_tracker_raises_when_pqc_unavailable(self, monkeypatch):
         """PQCActorRiskTracker.observe raises PQCUnavailableError when PQC is unavailable (catches B1)."""
@@ -506,6 +598,47 @@ class TestTransparentFirewallProxy:
         # Backend should have been called
         assert len(backend_called) > 0, "Transparency backend was not called"
 
+    @pytest.mark.parametrize("required", [True, False])
+    def test_failed_recording_withholds_the_reply_only_when_required(self, required):
+        """``require_transparency`` promises that an unrecorded decision is never
+        presented.  The registration used to run in the background either way, so
+        a log that refused every receipt went unnoticed."""
+        import asyncio
+        import json
+
+        from algovoi_waf.keys import GeneratedKeyBackend, create_pqc_profile_from_keys
+        from algovoi_waf.pqc_proxy import TransparentFirewallProxy
+
+        class RefusingLog:
+            async def register(self, cert_digest: bytes, cert_bytes: bytes):
+                raise ConnectionError("log refused the receipt")
+
+        try:
+            profile = create_pqc_profile_from_keys(
+                habitat=b"\x00" * 32, epoch_source=None, backend=GeneratedKeyBackend(),
+                transparency_backend=RefusingLog(), require_transparency=required)
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+        proxy = TransparentFirewallProxy(
+            profile=profile, agent_url="http://agent.internal", resolve_hosts=False)
+        proxy._forward_sync = lambda _target, raw: {
+            "jsonrpc": "2.0", "id": json.loads(raw)["id"], "result": {"secret": "agent reply"}}
+
+        async def run():
+            response = await proxy.handle(
+                {"jsonrpc": "2.0", "id": 1, "method": "tasks/send",
+                 "params": {"message": {"role": "user", "parts": [{"text": "hello"}]}}},
+                caller="alice")
+            await proxy.shutdown()
+            return response
+
+        response = asyncio.run(run())
+        if required:
+            assert response["error"]["data"]["reject_code"] == "REJECT_TRANSPARENCY", response
+            assert "agent reply" not in json.dumps(response)
+        else:
+            assert response["result"] == {"secret": "agent reply"}
+
 
 class TestPaymentBinding:
     """Test ML-KEM-768 payment binding."""
@@ -613,18 +746,19 @@ class TestKeyBackends:
         assert key is not None
 
     def test_generated_key_backend_mlkem_not_implemented(self):
-        """GeneratedKeyBackend raises NotImplementedError for ML-KEM-768."""
+        """GeneratedKeyBackend yields a real ML-KEM-768 key (no NotImplementedError)."""
         backend = GeneratedKeyBackend()
 
-        # ML-KEM-768 requires PQC, so it will raise PQCUnavailableError
-        # If PQC is available, it should raise NotImplementedError
         try:
-            backend.get_mlkem_key()
-            # If we get here, PQC is available but NotImplementedError was not raised
-            pytest.fail("Expected NotImplementedError but got success")
-        except (NotImplementedError, PQCUnavailableError):
-            # Either error is acceptable depending on PQC availability
-            assert True
+            key = backend.get_mlkem_key()
+        except PQCUnavailableError:
+            pytest.skip("ML-KEM-768 not available in the toolchain (I10)")
+            return
+
+        assert key is not None
+        assert len(key.public_key().public_bytes_raw()) == 1184
+        # Same key on the next call: generated once, reused for the backend's life.
+        assert backend.get_mlkem_key() is key
 
 
 class TestCreatePQCProfile:
@@ -703,7 +837,16 @@ class TestCheckPaymentPQC:
             "asset": "ASA",
             "issuedAt": int(now - 10),
         }
-        return {"params": {"x402PaymentRef": ref}}
+        return {"params": {
+            "x402PaymentRef": ref,
+            "paymentRequirements": {
+                "scheme": "exact",
+                "network": "algorand",
+                "maxAmountRequired": "1000",
+                "payTo": "MERCHANT",
+                "asset": "ASA",
+            },
+        }}
 
     def test_valid_message_with_caller_key_no_longer_crashes(self):
         """A valid message + a real caller KEM key validates and encapsulates.
@@ -743,6 +886,18 @@ class TestCheckPaymentPQC:
         result = check_payment_pqc(self._valid_message(now), profile, now=now)
 
         assert result == {"valid": True, "shared_secret": None}
+
+    def test_rejects_reference_without_payment_requirements(self):
+        """A reference with no demand to bind against is refused, not skipped."""
+        profile = self._profile()
+        now = datetime.now(timezone.utc).timestamp()
+        message = self._valid_message(now)
+        del message["params"]["paymentRequirements"]
+
+        result = check_payment_pqc(message, profile, now=now)
+
+        assert result["valid"] is False
+        assert result["code"] == "REJECT_UNVERIFIED_PAYMENT"
 
     def test_rejects_expired_payment(self):
         """An expired / under-authorized payment is rejected, not crashed on."""
@@ -804,6 +959,35 @@ class TestPQCActorRiskTracker:
         assert result is not None
         assert result[0] == "REJECT_AUTH_BYPASS"
         assert "pqc-identity-required" in result[1]
+
+    def test_refused_request_without_cert_is_still_recorded(self):
+        """Omitting the cert must not let a caller dodge the behavioural counters."""
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+        from algovoi_waf.behaviour import BehaviourPolicy
+
+        try:
+            profile = FirewallProfilePQC(
+                habitat=b"\x00" * 32,
+                signing_key_ed25519=Ed25519PrivateKey.generate(),
+            )
+        except PQCUnavailableError:
+            pytest.skip("ML-DSA-65 not available in test environment")
+
+        tracker = PQCActorRiskTracker(
+            profile=profile,
+            policy=BehaviourPolicy(enumeration_threshold=2,
+                                   burst_threshold=10 ** 6, min_events=10 ** 6))
+        for i, method in enumerate(("tasks/probe0", "tasks/probe1")):
+            result = tracker.observe("bob", method, rejected=True,
+                                     code="REJECT_UNKNOWN_METHOD",
+                                     now=1000.0 + i, actor_cert=None)
+            assert result is not None and result[0] == "REJECT_AUTH_BYPASS"
+        assert tracker.check("bob", now=1001.0) is not None, \
+            "cert-less rejections were not recorded, so no escalation fired"
+        view = tracker.stats("bob", now=1001.0)
+        assert view["strikes"] == 1 and view["blocked_for"] > 0, view
 
     def test_ca_trust_anchor_property_exists(self):
         """FirewallProfilePQC has a ca_trust_anchor property."""

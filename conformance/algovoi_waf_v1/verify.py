@@ -413,6 +413,46 @@ def _walk_strings(obj: Any) -> list[str]:
     return out
 
 
+def _sibling_text_joins(obj: Any) -> list[str]:
+    """Rejoined strings for every run of adjacent sibling text (see gate).
+
+    A run is consecutive ``str`` members or dict members carrying ``text`` in a
+    list/tuple; both a direct and a space-separated join are returned.
+    """
+    joins: list[str] = []
+    _seen: set[int] = set()
+
+    def _walk(o: Any) -> None:
+        oid = id(o)
+        if oid in _seen:
+            return
+        _seen.add(oid)
+        if isinstance(o, dict):
+            for v in o.values():
+                _walk(v)
+        elif isinstance(o, (list, tuple)):
+            run: list[str] = []
+            for v in o:
+                if isinstance(v, str):
+                    text = v
+                elif isinstance(v, dict) and isinstance(v.get("text"), str):
+                    text = v["text"]
+                else:
+                    text = None
+                if text is None:
+                    if len(run) > 1:
+                        joins.extend(("".join(run), " ".join(run)))
+                    run = []
+                else:
+                    run.append(text)
+                _walk(v)
+            if len(run) > 1:
+                joins.extend(("".join(run), " ".join(run)))
+
+    _walk(obj)
+    return joins
+
+
 def _walk_text_parts(obj: Any) -> list[str]:
     """Walk obj and collect every dict['text'] string value."""
     texts: list[str] = []
@@ -550,6 +590,10 @@ def verify_gate_message(message: dict, *,
             if len(text) > max_prompt_length:
                 return False, "REJECT_PROMPT_OVER_SIZE"
         for text in _walk_strings(message):
+            problem = _scan_text(text)
+            if problem:
+                return False, "REJECT_PROMPT_INJECTION"
+        for text in _sibling_text_joins(message):
             problem = _scan_text(text)
             if problem:
                 return False, "REJECT_PROMPT_INJECTION"

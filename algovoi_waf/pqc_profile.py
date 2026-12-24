@@ -47,16 +47,6 @@ except ImportError:
 PQC_AVAILABLE = _BUBBLE_PQC_AVAILABLE and _BUBBLE_KEM_AVAILABLE
 
 
-def _mock_ed25519_key():
-    """Create a mock Ed25519 private key for testing/default profile."""
-    from unittest.mock import MagicMock
-    mock_priv = MagicMock()
-    mock_pub = MagicMock()
-    mock_pub.public_bytes_raw.return_value = b"\xed" * 32
-    mock_priv.public_key.return_value = mock_pub
-    return mock_priv
-
-
 class PQCUnavailableError(RuntimeError):
     """Raised when PQC primitives are not available in the toolchain (I10)."""
     pass
@@ -66,7 +56,7 @@ def _require_pqc_available() -> None:
     """I10 gate: refuse immediately if PQC primitives unavailable."""
     if not PQC_AVAILABLE:
         raise PQCUnavailableError(
-            "PQC primitives unavailable: install algovoi-bubble with cryptography>=49 "
+            "PQC primitives unavailable: install algovoi-bubble with cryptography>=50 "
             "(requires ML-DSA-65, ML-KEM-768, Ed25519)"
         )
 
@@ -117,7 +107,11 @@ class FirewallProfilePQC(FirewallProfile):
         if self.max_policy_age_eras < 0:
             raise ValueError("max_policy_age_eras must be non-negative")
 
-        # At least one signing key required for decision receipts
+        # At least one signing key is required.  A single-key profile can be
+        # constructed (e.g. for profile_ref/fingerprint use) but cannot sign
+        # or verify a hybrid receipt: sign_decision() refuses unless BOTH
+        # keys are present, and verify() answers False when either public key
+        # is missing.
         if self.signing_key_ml_dsa is None and self.signing_key_ed25519 is None:
             raise ValueError("at least one of signing_key_ml_dsa or signing_key_ed25519 must be set")
 
@@ -256,14 +250,22 @@ def profile_ref(profile: FirewallProfilePQC) -> str:
     return base_profile_ref(profile)
 
 
-# Default PQC profile factory — returns a profile with dummy keys for testing.
+# Default PQC profile factory — returns a profile with an ephemeral test key.
 # For production, consumers must construct their own with real keys.
 def default_pqc_profile() -> FirewallProfilePQC:
-    """Factory for a PQC profile with dummy keys for testing.
+    """Factory for a PQC profile with an ephemeral Ed25519 test key.
 
-    In production, consumers MUST construct their own profile with real keys.
+    The Ed25519 half is a real freshly generated key (never a mock object).
+    The profile deliberately carries no ML-DSA-65 key, so ``sign_decision``
+    refuses (``PQCUnavailableError``: hybrid signing needs both halves) until
+    a consumer supplies a full key pair.  In production, consumers MUST
+    construct their own profile with real keys.
     """
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+    )
+
     return FirewallProfilePQC(
         habitat=b"\x00" * 32,
-        signing_key_ed25519=_mock_ed25519_key(),
+        signing_key_ed25519=Ed25519PrivateKey.generate(),
     )

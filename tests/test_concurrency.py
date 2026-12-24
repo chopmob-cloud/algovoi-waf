@@ -43,6 +43,43 @@ def test_cap_and_release_and_isolation() -> None:
     assert cl.in_flight("alice") == 0      # slots released cleanly
 
 
+def test_refused_slot_does_not_consume() -> None:
+    cl = ConcurrencyLimiter(max_in_flight=1)
+    with cl.slot("alice") as first:
+        assert first is True
+        with cl.slot("alice") as second:
+            assert second is False
+        assert cl.in_flight("alice") == 1
+    assert cl.in_flight("alice") == 0
+    with cl.slot("alice") as after:
+        assert after is True
+
+
+def test_slot_released_when_body_raises() -> None:
+    cl = ConcurrencyLimiter(max_in_flight=1)
+    try:
+        with cl.slot("alice") as ok:
+            assert ok is True
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    assert cl.in_flight("alice") == 0
+    with cl.slot("alice") as again:
+        assert again is True
+
+
+def test_idle_caller_counter_is_dropped() -> None:
+    cl = ConcurrencyLimiter(max_in_flight=2)
+    with cl.slot("carol") as ok:
+        assert ok is True
+        assert cl.in_flight("carol") == 1
+    assert cl.in_flight("carol") == 0
+    assert cl._in_flight.get("carol") is None  # idle caller costs nothing
+
+
 if __name__ == "__main__":
     test_cap_and_release_and_isolation()
+    test_refused_slot_does_not_consume()
+    test_slot_released_when_body_raises()
+    test_idle_caller_counter_is_dropped()
     print("test_concurrency OK")

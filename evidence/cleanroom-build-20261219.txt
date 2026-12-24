@@ -1,0 +1,56 @@
+== clean tree build (python:3.12-slim, waf-build:20261219) ==
+/work/bubble/pyproject.toml
+/work/waf/pyproject.toml
+== normal build ==
+WAF_BUILD_RC=0
+BUBBLE_BUILD_RC=0
+Checking /out/dist/algovoi_bubble-1.0.0-py3-none-any.whl: [32mPASSED[0m
+Checking /out/dist/algovoi_waf-0.3.1-py3-none-any.whl: [32mPASSED[0m
+Checking /out/dist/algovoi_bubble-1.0.0.tar.gz: [32mPASSED[0m
+Checking /out/dist/algovoi_waf-0.3.1.tar.gz: [32mPASSED[0m
+TWINE_RC=0
+18a8b0d5c05a8bc4323b52b363533610b008acad1a929d6c3f3f08d8c7587953  algovoi_bubble-1.0.0-py3-none-any.whl
+afbca58cee9b23ace2473deda30d74b27be5d879542067e618986b3f22ad2f19  algovoi_bubble-1.0.0.tar.gz
+2594ca12435392fe138bfeac30694cacdd882ea84e8cd1bf93d95546a3260c5c  algovoi_waf-0.3.1-py3-none-any.whl
+dbd3e563fc6db0fc3590c26e8a64dfe152290248ba8d55137edfc3a4ea90a54b  algovoi_waf-0.3.1.tar.gz
+algovoi_bubble-1.0.0-py3-none-any.whl 259161
+algovoi_bubble-1.0.0.tar.gz 438088
+algovoi_waf-0.3.1-py3-none-any.whl 82947
+algovoi_waf-0.3.1.tar.gz 161248
+== SDE build 1 from clean copy ==
+WAF_SDE1_RC=0
+BUBBLE_SDE1_RC=0
+3ecddfd81d40dd5f5495f8ec682a888cf37aa409faa77725d66943be0fb2532b  algovoi_bubble-1.0.0-py3-none-any.whl
+346e0d54c49d08dab68bf2e2d903461237aa9ddbb889237852193f672be9e69e  algovoi_bubble-1.0.0.tar.gz
+79fc0bf841d37494a739ec0334e96b8e1e8ea0813e34c983d2e33a838167b28d  algovoi_waf-0.3.1-py3-none-any.whl
+e5a431245255a6f725624f731effbdb4c5acfe86cfc6e868ddf37ae76d8ee005  algovoi_waf-0.3.1.tar.gz
+algovoi_bubble-1.0.0-py3-none-any.whl 259161
+algovoi_bubble-1.0.0.tar.gz 438069
+algovoi_waf-0.3.1-py3-none-any.whl 82947
+algovoi_waf-0.3.1.tar.gz 161251
+== SDE build 2 from a second clean copy ==
+WAF_SDE2_RC=0
+BUBBLE_SDE2_RC=0
+3ecddfd81d40dd5f5495f8ec682a888cf37aa409faa77725d66943be0fb2532b  algovoi_bubble-1.0.0-py3-none-any.whl
+976bea1e8a6055fd73d9ee8abdb512e88a7167914cc7d2a9190f341c7b6f1505  algovoi_bubble-1.0.0.tar.gz
+79fc0bf841d37494a739ec0334e96b8e1e8ea0813e34c983d2e33a838167b28d  algovoi_waf-0.3.1-py3-none-any.whl
+948038481bd60aced83292540c8f40075acade7a741c6e84b0bb5a59a9402ed5  algovoi_waf-0.3.1.tar.gz
+algovoi_bubble-1.0.0-py3-none-any.whl 259161
+algovoi_bubble-1.0.0.tar.gz 438089
+algovoi_waf-0.3.1-py3-none-any.whl 82947
+algovoi_waf-0.3.1.tar.gz 161239
+== sdist suite against installed wheels (substrate installed) ==
+WAF_FILE /usr/local/lib/python3.12/site-packages/algovoi_waf/__init__.py
+BUBBLE_FILE /usr/local/lib/python3.12/site-packages/bubble_version.py
+SUBSTRATE_FILE /usr/local/lib/python3.12/site-packages/algovoi_substrate/__init__.py
+........................................................................ [ 22%]
+........................................................................ [ 45%]
+........................................................................ [ 68%]
+........................................................................ [ 90%]
+.............................                                            [100%]
+317 passed in 2.22s
+SDIST_WHEEL_SUITE_RC=0
+== wheel contents count ==
+algovoi_bubble-1.0.0-py3-none-any.whl entries 64 py 56
+algovoi_waf-0.3.1-py3-none-any.whl entries 26 py 20
+DONE

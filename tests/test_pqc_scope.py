@@ -90,6 +90,33 @@ class TestPQCObjectScope:
         scope.set_caller_chain(chain)
         assert scope._current_caller_chain is chain
 
+    def test_caller_chain_is_context_local_and_consumed(self):
+        """A chain is invisible to another context and consumed by one check()."""
+        import contextvars
+
+        scope = PS.PQCObjectScope(
+            profile=_mock_profile(),
+            ca=_mock_bubble_ca(),
+            epoch_source=_mock_epoch_source(),
+            store=_mock_store(),
+        )
+        chain = _mock_bubcert_chain()
+        scope.set_caller_chain(chain)
+        assert contextvars.Context().run(lambda: scope._current_caller_chain) is None
+
+        import algovoi_waf.pqc_scope as pqc_scope_mod
+        original_verify = pqc_scope_mod.verify_chain
+        pqc_scope_mod.verify_chain = lambda **kw: {
+            "habitat": b"\x00" * 32, "subject_id": "caller123"}
+        try:
+            first = scope.check("caller123", "tasks/send", {"id": "obj1"})
+            second = scope.check("caller123", "tasks/send", {"id": "obj2"})
+        finally:
+            pqc_scope_mod.verify_chain = original_verify
+        assert first.allowed is True
+        assert second.allowed is False
+        assert second.reason == "certificate-required"
+
 
 class TestCheck:
     """PQCObjectScope.check() behavior.
