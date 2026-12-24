@@ -205,12 +205,13 @@ class GeneratedKeyBackend:
             from cryptography.hazmat.primitives.asymmetric.mlkem import (
                 MLKEM768PrivateKey,
             )
-            # ML-KEM-768 doesn't have a generate() method in cryptography
-            # We need to generate from a seed or use a deterministic derivation
-            # For now, raise an error — use FileKeyBackend or EnvKeyBackend in production
-            raise NotImplementedError(
-                "ML-KEM-768 key generation not supported; use file or env backend"
-            )
+            generator = getattr(MLKEM768PrivateKey, "generate", None)
+            if generator is not None:
+                self._mlkem_key = generator()
+            else:
+                # Older cryptography without MLKEM768PrivateKey.generate():
+                # derive from 64 fresh random seed bytes (d || z, FIPS 203).
+                self._mlkem_key = MLKEM768PrivateKey.from_seed_bytes(os.urandom(64))
         return self._mlkem_key
 
 

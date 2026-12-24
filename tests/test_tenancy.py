@@ -105,7 +105,48 @@ def test_proxy_cross_tenant() -> None:
     asyncio.run(_run())
 
 
+def test_task_store_capacity_evicts_oldest() -> None:
+    s = TaskStore(max_entries=2)
+    s.register("a", "alice")
+    s.register("b", "alice")
+    s.register("c", "alice")
+    assert s.check("c", "alice") is True
+    assert s.check("b", "alice") is True
+    assert s.check("a", "alice") is False    # oldest evicted at the cap
+
+
+def test_task_store_reregistration_moves_recency_and_owner() -> None:
+    s = TaskStore(max_entries=2)
+    s.register("a", "alice")
+    s.register("b", "alice")
+    s.register("a", "alice")                 # a is now most-recent
+    s.register("c", "alice")                 # evicts b, keeps a
+    assert s.check("a", "alice") is True
+    assert s.check("b", "alice") is False
+    s.register("d", "alice", ttl=60)
+    s.register("d", "bob", ttl=60)           # register() overwrites the owner
+    assert s.check("d", "bob") is True
+    assert s.check("d", "alice") is False
+
+
+def test_foreign_and_nonexistent_tasks_are_indistinguishable() -> None:
+    # The masked refusal must not be an existence oracle: same method, same id,
+    # exactly the same response body for a foreign task and an unknown one.
+    async def run() -> None:
+        proxy = _app()
+        assert _ok(await proxy.handle(_send("task-A"), "alice"))
+        foreign = await proxy.handle(_by_id("tasks/get", "task-A"), "bob")
+        unknown = await proxy.handle(_by_id("tasks/get", "task-does-not-exist"), "bob")
+        assert _masked(foreign) and _masked(unknown)
+        assert foreign == unknown, (foreign, unknown)
+
+    asyncio.run(run())
+
+
 if __name__ == "__main__":
     test_task_store()
     test_proxy_cross_tenant()
+    test_task_store_capacity_evicts_oldest()
+    test_task_store_reregistration_moves_recency_and_owner()
+    test_foreign_and_nonexistent_tasks_are_indistinguishable()
     print("test_tenancy OK")

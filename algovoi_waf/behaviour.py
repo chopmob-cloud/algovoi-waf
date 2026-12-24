@@ -129,7 +129,8 @@ class ActorRiskTracker:
             state = self._actors.setdefault(actor, _Actor())
             state.last_seen = moment
             self._prune(state, moment)
-            state.events.append(_Event(moment, str(method), bool(rejected), code))
+            # Bounded: the method is attacker-supplied text kept for the window.
+            state.events.append(_Event(moment, str(method)[:128], bool(rejected), code))
 
             reason = self._score(state)
             if reason is None:

@@ -1,0 +1,108 @@
+AlgoVoi WAF 0.5.0, Secure Hub 0.4.0, Bubble 1.0.0: release gates
+date:  2026-12-24T11:29:49Z
+host:  ubuntu, Linux 6.8.0-151-generic, Docker 29.6.2
+base:  python:3.12-slim python@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+tree:  15db084ba9869377933f4b348f05d6430a344e5c
+full suite:      497 passed, 1 skipped in 9.58s
+GATE OK: full suite matches pinned count
+portable split:  497 passed, 1 deselected in 9.70s
+GATE OK: portable split matches pinned count
+authority suite: 39 passed in 0.37s
+GATE OK: authority suite matches pinned count
+[gate] merge gate suite (bubble/tests/test_bubble_merge.py)...
+merge gate suite: 90 passed in 0.96s
+GATE OK: merge gate suite matches pinned count
+[gate] bubble suite (bubble/tests + bubble/test_sats.py)...
+bubble suite:    1480 passed, 13 skipped, 150 subtests passed in 42.00s
+GATE OK: bubble suite matches pinned count
+[gate] bubble demo + testnet demos...
+GATE OK: bubble demos match pinned checks
+[gate] bubble conformance...
+conformance:     vectors: 86/86 matched
+GATE OK: conformance matches pinned count
+[gate] bubble KAT (kat/cavp)...
+GATE OK: KAT families match pinned count
+[gate] JCS vectors + differential proof...
+GATE OK: JCS vector gate and differential proof PASS
+[gate] generated chain documents...
+GATE OK: generated chain documents unchanged
+[gate] WAF PQC red-team battery...
+red-team:        SOUND=26  BYPASS=0  ERROR=0  FAIL=0
+GATE OK: WAF red-team battery sound
+[gate] waf guard mutation matrix (installed package)...
+waf mutations:   86 killed, 0 not killed
+GATE OK: waf mutation matrix at full kill
+decision: 6/6 caught, none missed
+behaviour: 3/3 caught, none missed
+proxy: 4/4 caught, none missed
+payment: 7/7 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+profile: 21/21 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+scope: 14/14 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+authority: 14/14 caught, none missed
+mergegate: 47/47 caught, none missed
+pki: 41/41 caught, none missed
+kem: 18/18 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+crl: 8/8 caught, none missed
+crl_fetch: 7/7 caught, none missed
+root_custody: 6/6 caught, none missed
+custody: 17/17 caught, none missed
+era_custody: 7/7 caught, none missed
+era_quorum: 40/40 caught, none missed
+era_share_vault: 17/17 caught, none missed
+era_action_policy: 16/16 caught, none missed
+pki_redteam: 46/46 sound, 0 bypass
+jcs: 8/8 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+private_core: 84/84 killed, 0 survived, 0 unproven
+bubble_harness: 66/67 killed, 0 survived, 1 unproven (FALCON01, backend absent), 0 errors
+[gate] bubble PKI fault-injection gate...
+fault summary:   FAULT_SUMMARY: certificate=refused:100/implicit:0/allowed:0/unexpected:0 crl=refused:60/implicit:0/allowed:0/unexpected:0 authority_proof=refused:40/implicit:0/allowed:0/unexpected:0 kem_ciphertext=refused:0/implicit:50/allowed:0/unexpected:0
+GATE OK: PKI fault-injection gate PASS
+GATE OK: all twenty-two batteries gated; only the env-gated FALCON01 mutant is unproven
+GATE PASS
+
+== build twice
+3e5dd78cd411867daf259e01944712b5faa29a30d2e784ac306e08bd529f3472  ./algovoi_bubble-1.0.0-py3-none-any.whl
+80e6bb5b634a5b409074e3bacd8fc6e577112dcc3cb530d1bf93c9b07aa72b08  ./algovoi_secure_hub-0.4.0-py3-none-any.whl
+3ec1e0646a7d9c310851a5c297ea51025eb6f31a4076fd3f32e5c54b06ed0b70  ./algovoi_waf-0.5.0-py3-none-any.whl
+
+== install into an empty virtualenv
+No broken requirements found.
+
+== suites against the installed packages
+waf: 498 passed in 7.28s
+hub: 132 passed, 1 warning in 6.09s
+86/86 vectors passed
+artex: ARTEX_DONE ALL_STOPS_CONFIRMED mode=installed-wheel
+
+== live
+ok   algovoi_waf 0.5.0 is the installed package
+ok   algovoi_secure_hub 0.4.0 is the installed package
+ok   waf: agent card is served
+ok   waf: wrong proxy secret is 403
+ok   waf: malformed JSON is 400
+ok   waf: a clean request reaches the agent
+ok   waf: the owner can read the task
+ok   waf: another caller cannot
+ok   waf: nor by adding it beside an owned id
+ok   waf: prompt injection
+ok   waf: SQL injection
+ok   waf: SQL injection in a key
+ok   waf: metadata address
+ok   waf: glued private URL
+ok   waf: malformed payment
+ok   waf: unknown method
+ok   waf: served during a hostile megabyte
+ok   waf: a scanning caller is blocked
+ok   waf: other callers are not
+ok   hub: healthy
+ok   hub: panel needs a login
+ok   hub: panel renders for the admin
+ok   hub: non-ASCII bearer is 401
+ok   hub: a policy can be set
+ok   hub: and is in the audit log
+ok   hub: encoded SQL in the query is blocked
+ok   hub: served during a hostile megabyte
+ok   hub: A2A injection is blocked by the WAF package
+LIVE PASS: 28/28 checks passed
+
+PRODUCT GATE PASS

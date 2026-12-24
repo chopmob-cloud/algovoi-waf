@@ -43,6 +43,25 @@ from algovoi_waf.discovery import build_agent_card
 from algovoi_waf.payment import PaymentResult, check_payment
 from algovoi_waf.scope import OBJECT_BEARING, ObjectScope, ScopeDecision
 
+# PQC-extended modules
+from algovoi_waf.pqc_profile import FirewallProfilePQC, PQCUnavailableError
+from algovoi_waf.pqc_decision import GateDecisionReceipt, sign_decision
+from algovoi_waf.pqc_payment import (
+    PaymentBindingError,
+    check_payment_pqc,
+    decapsulate_payment_ref,
+    encapsulate_payment_ref,
+)
+from algovoi_waf.pqc_behaviour import PQCActorRiskTracker
+from algovoi_waf.pqc_proxy import TransparentFirewallProxy
+from algovoi_waf.keys import (
+    EnvKeyBackend,
+    FileKeyBackend,
+    GeneratedKeyBackend,
+    create_pqc_profile_from_keys,
+    load_pqc_keys,
+)
+
 __all__ = [
     "ACTOR_BLOCKED",
     "BEHAVIOUR_CODES",
@@ -64,5 +83,21 @@ __all__ = [
     "check_payment",
     "gate_message",
     "profile_ref",
+    # PQC-extended exports
+    "FirewallProfilePQC",
+    "PQCUnavailableError",
+    "GateDecisionReceipt",
+    "sign_decision",
+    "PaymentBindingError",
+    "check_payment_pqc",
+    "decapsulate_payment_ref",
+    "encapsulate_payment_ref",
+    "PQCActorRiskTracker",
+    "TransparentFirewallProxy",
+    "EnvKeyBackend",
+    "FileKeyBackend",
+    "GeneratedKeyBackend",
+    "create_pqc_profile_from_keys",
+    "load_pqc_keys",
 ]
-__version__ = "0.4.1"
+__version__ = "0.5.0"

@@ -13,6 +13,7 @@ This module composes with ``algovoi_bubble.bubble_pki.verify_chain`` and
 
 from __future__ import annotations
 
+import contextvars
 from typing import Any, Mapping
 
 from algovoi_waf.scope import ObjectScope, ScopeDecision, OBJECT_BEARING, MANDATORY
@@ -64,7 +65,21 @@ class PQCObjectScope(ObjectScope):
         self.profile = profile
         self.ca = ca
         self.epoch_source = epoch_source
-        self._current_caller_cert: BubCert | None = None
+        # Context-local, not an instance attribute: with asyncio (or threads)
+        # two callers' checks must never read each other's certificate chain.
+        # A chain set here is visible only in the context that set it and is
+        # consumed (cleared) by the next check() call in that context.
+        self._caller_chain_var: contextvars.ContextVar = contextvars.ContextVar(
+            f"algovoi_waf_pqc_caller_chain_{id(self)}", default=None)
+
+    @property
+    def _current_caller_chain(self):
+        """The chain set for the next check() in this context (or None)."""
+        return self._caller_chain_var.get()
+
+    @_current_caller_chain.setter
+    def _current_caller_chain(self, chain) -> None:
+        self._caller_chain_var.set(chain)
 
     def check(
         self,
@@ -96,8 +111,11 @@ class PQCObjectScope(ObjectScope):
             return base_decision
 
         # 2. Require caller certificate chain in request context
-        # The caller's BubCert chain must be provided in the request metadata
-        caller_chain = getattr(self, "_current_caller_chain", None)
+        # The caller's BubCert chain must be provided in the request context
+        # (set_caller_chain) immediately before this call; it is consumed here
+        # so one presentation cannot authorise a second, unrelated check.
+        caller_chain = self._current_caller_chain
+        self._caller_chain_var.set(None)
         if not caller_chain:
             return ScopeDecision(False, None, "certificate-required")
 
@@ -134,7 +152,10 @@ class PQCObjectScope(ObjectScope):
         """Set the caller's certificate chain for the next check() call.
 
         This is called by the proxy layer after extracting the cert chain
-        from the request metadata (e.g., from an Authorization header).
+        from the request metadata (e.g., from an Authorization header).  The
+        chain is stored in a ``contextvars.ContextVar`` (context-local, so
+        concurrent requests never share it) and consumed by the next
+        ``check()`` in that context.
         """
         self._current_caller_chain = chain
 

@@ -34,8 +34,8 @@ MUTATIONS = [
     },
     {
         "id": "B2-cert-required-guard",
-        "old": b"        if rejected and actor_cert is None:\n            return (\n                \"REJECT_AUTH_BYPASS\",\n                \"pqc-identity-required-for-rejected-request\",\n            )",
-        "new": b"        if False:  # MUT-B2: cert-required guard disabled\n            return (\n                \"REJECT_AUTH_BYPASS\",\n                \"pqc-identity-required-for-rejected-request\",\n            )",
+        "old": b"        if rejected and actor_cert is None:\n            super().observe(actor, method, rejected=rejected, code=code, now=now)\n            return (\n                \"REJECT_AUTH_BYPASS\",\n                \"pqc-identity-required-for-rejected-request\",\n            )",
+        "new": b"        if False:  # MUT-B2: cert-required guard disabled\n            super().observe(actor, method, rejected=rejected, code=code, now=now)\n            return (\n                \"REJECT_AUTH_BYPASS\",\n                \"pqc-identity-required-for-rejected-request\",\n            )",
         "test": "TestPQCActorRiskTracker::test_pqc_actor_risk_tracker_requires_cert_for_rejection",
     },
     {

@@ -183,11 +183,11 @@ MUTANTS: List[Tuple[str, str, str, str, List[str]]] = [
         "if False:  # MUTANT: never return None\n            return None",
         ["test_pqc_public_key_returns_none_when_not_set"]
     ),
-    # default_pqc_profile has test defaults
+    # default_pqc_profile has test defaults (a real ephemeral Ed25519 key, no ML-DSA key)
     (
         "PQC21_DEFAULT_PROFILE",
         SRC_FILE,
-        "return FirewallProfilePQC(\n        habitat=b\"\\x00\" * 32,\n        signing_key_ed25519=_mock_ed25519_key(),\n    )",
+        "return FirewallProfilePQC(\n        habitat=b\"\\x00\" * 32,\n        signing_key_ed25519=Ed25519PrivateKey.generate(),\n    )",
         "return FirewallProfilePQC()",  # MUTANT: empty profile
         ["test_has_test_defaults"]
     ),

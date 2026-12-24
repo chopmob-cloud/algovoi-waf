@@ -98,7 +98,64 @@ def test_proxy_dns_ssrf() -> None:
         resolver.socket.getaddrinfo = orig
 
 
+def test_ip_is_blocked_cgnat_and_ipv6_wrapped() -> None:
+    """CGNAT and IPv4-in-IPv6 forms are judged by the address they carry."""
+    for ip in ("100.64.0.1", "100.127.255.254", "::ffff:127.0.0.1",
+               "::ffff:100.64.0.1", "::ffff:169.254.169.254",
+               "64:ff9b::a9fe:a9fe", "2002:7f00:1::", "fec0::1"):
+        assert ip_is_blocked(ip), ip
+
+
+def test_gate_ssrf_covers_ipv6_literals_and_any_scheme() -> None:
+    """The pure gate refuses bracketed IPv6 literals and non-http schemes."""
+    from algovoi_waf.gate import FirewallError, gate_message
+    for url in ("https://[::1]/", "https://[64:ff9b::a9fe:a9fe]/",
+                "gopher://example.test/", "file:///etc/passwd"):
+        try:
+            gate_message(_msg(url), FirewallProfile())
+            raise AssertionError(f"gate accepted {url}")
+        except FirewallError as exc:
+            assert exc.code == "REJECT_SSRF_URL", (url, exc.code)
+
+
+def test_screen_message_walks_keys_and_caps_hosts() -> None:
+    """URLs in dict keys are screened; more hosts than the cap fails closed."""
+    from algovoi_waf.resolver import _MAX_HOSTS, screen_message
+    orig = resolver.socket.getaddrinfo
+    resolver.socket.getaddrinfo = _fake_getaddrinfo
+    try:
+        hit = screen_message({"https://internal.attacker.test/x": "ok"})
+    finally:
+        resolver.socket.getaddrinfo = orig
+    assert hit is not None and hit[0] == "internal.attacker.test", hit
+    many = {"a": [f"https://h{i}.example.test/" for i in range(_MAX_HOSTS + 1)]}
+    hit = screen_message(many)
+    assert hit is not None and "too many URL hosts" in hit[1], hit
+
+
+def test_screen_message_dns_timeout_fails_closed() -> None:
+    """A resolver that hangs past the deadline is refused, not waited on."""
+    import time as _time
+    from algovoi_waf.resolver import screen_message
+
+    def slow(host, *a, **k):
+        _time.sleep(0.5)
+        return [(2, 1, 6, "", ("93.184.216.34", 0))]
+
+    orig = resolver.socket.getaddrinfo
+    resolver.socket.getaddrinfo = slow
+    try:
+        hit = screen_message(_msg("https://slow.example.test/"), timeout=0.05)
+    finally:
+        resolver.socket.getaddrinfo = orig
+    assert hit is not None and "timed out" in hit[1], hit
+
+
 if __name__ == "__main__":
     test_ip_is_blocked()
+    test_ip_is_blocked_cgnat_and_ipv6_wrapped()
+    test_gate_ssrf_covers_ipv6_literals_and_any_scheme()
+    test_screen_message_walks_keys_and_caps_hosts()
+    test_screen_message_dns_timeout_fails_closed()
     test_proxy_dns_ssrf()
     print("test_ssrf_resolver OK")

@@ -2,7 +2,7 @@
   "protocolVersion": "0.2.0",
   "name": "algovoi-waf",
   "description": "Semantic WAF for agentic / e-commerce payments. Fail-closed A2A JSON-RPC gate: prompt-injection, attack-payload classes (SQLi, SSTI, XXE, command injection, traversal, token bypass), SSRF, schema, resource, object-scope authorisation on every method that names an existing task, x402 payment binding, and behavioural escalation against agentic pentest tooling. Refusals are masked, so enforcement is never an existence oracle. Every control is OWASP-mapped.",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "provider": {
     "organization": "AlgoVoi",
     "url": "https://algovoi.com"

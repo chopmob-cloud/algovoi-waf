@@ -125,11 +125,189 @@ async def _run() -> None:
                         headers=[(b"x-authenticated-caller", b"customer")])
     assert st == 200 and "result" in p, p
 
+    # ── Fail-closed proxy/serve layer (review 2026-12-14) ──────────────
+    import http.server
+    import threading
+    import unittest.mock as _mock
+    import urllib.error as _urlerror
+
+    import algovoi_waf.proxy as _proxymod
+    from algovoi_waf.gate import FirewallError, gate_message
+    from algovoi_waf.proxy import FirewallProxy
+
+    # Upstream-proxy binding: with a secret configured, a POST without the
+    # right X-Proxy-Secret is 403 and nothing is forwarded.
+    app = _app(proxy_secret="s3cret")
+    st, p = await _call(app, json.dumps(_send("hello")).encode())
+    assert st == 403 and p["error"]["code"] == -32001, (st, p)
+    st, p = await _call(app, json.dumps(_send("hello")).encode(),
+                        headers=[(b"x-proxy-secret", b"wrong")])
+    assert st == 403, (st, p)
+    st, p = await _call(app, json.dumps(_send("hello")).encode(),
+                        headers=[(b"x-proxy-secret", b"s3cret")])
+    assert st == 200 and "result" in p, (st, p)
+
+    # Malformed Content-Length is a 400, never a ValueError/500; a JSON array
+    # body is not a JSON-RPC request.
+    app = _app()
+    st, p = await _call(app, b"{}", headers=[(b"content-length", "²".encode())])
+    assert st == 400 and p["error"]["code"] == -32700, (st, p)
+    st, p = await _call(app, b"{}", headers=[(b"content-length", b"9" * 21)])
+    assert st == 400, (st, p)
+    st, p = await _call(app, b"[]")
+    assert st == 400, (st, p)
+
+    # A non-dict request and a gate crash fail closed as REJECT_SCHEMA; a
+    # crashed DNS screen fails closed as an SSRF refusal.
+    assert _code(await app.proxy.handle(["not", "an", "object"], "alice")) == "REJECT_SCHEMA"
+    with _mock.patch("algovoi_waf.proxy.gate_message",
+                     side_effect=RuntimeError("boom")):
+        assert _code(await app.proxy.handle(_send("hello"), "alice")) == "REJECT_SCHEMA"
+    app_dns = _app(resolve_hosts=True)
+    with _mock.patch("algovoi_waf.proxy.screen_message",
+                     side_effect=RuntimeError("resolver down")):
+        assert _code(await app_dns.proxy.handle(_send("hello"), "alice")) == "REJECT_SSRF_URL"
+    assert FirewallProxy._extract_task_id_from_response({}, ["id"]) is None
+
+    # Payment binding: a reference with no demand, and duplicate references,
+    # are both refused by the gate.
+    ref = {"scheme": "exact", "network": "algorand", "maxAmountRequired": "1000",
+           "payTo": "M", "asset": "ASA", "issuedAt": int(time.time())}
+    prof = FirewallProfile(require_payment_reference=True)
+    msg = _send("buy")
+    msg["params"]["task"]["metadata"] = {"x402PaymentRef": dict(ref)}
+    try:
+        gate_message(msg, prof, now=time.time())
+        raise AssertionError("reference without a demand was accepted")
+    except FirewallError as exc:
+        assert exc.code == "REJECT_UNVERIFIED_PAYMENT", exc.code
+    dup = _send("buy")
+    dup["params"]["task"]["metadata"] = {"a": dict(ref), "b": dict(ref)}
+    try:
+        gate_message(dup, prof, now=time.time())
+        raise AssertionError("duplicate references were accepted")
+    except FirewallError as exc:
+        assert exc.code == "REJECT_UNVERIFIED_PAYMENT", exc.code
+    # A present but malformed reference is refused even without require, on
+    # the shipped default profile (Mistral validation 2026-12-14).
+    junk = _send("buy")
+    junk["params"]["task"]["metadata"] = {"x402PaymentRef": "junk"}
+    try:
+        gate_message(junk, FirewallProfile(), now=time.time())
+        raise AssertionError("a malformed payment reference was accepted")
+    except FirewallError as exc:
+        assert exc.code == "REJECT_UNVERIFIED_PAYMENT", exc.code
+
+    # Forwarder: a redirect is refused, a non-object body is refused, and the
+    # response read is capped.
+    class _Agent(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/ok")
+                self.end_headers()
+                return
+            body = (b'[1,2,3]' if self.path == "/list"
+                    else b'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}')
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Agent)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        assert FirewallProxy._forward_sync(base + "/", b"{}")["result"]["ok"] is True
+        try:
+            FirewallProxy._forward_sync(base + "/redirect", b"{}")
+            raise AssertionError("a redirect was followed")
+        except _urlerror.HTTPError as exc:
+            assert "redirect refused" in str(exc)
+        try:
+            FirewallProxy._forward_sync(base + "/list", b"{}")
+            raise AssertionError("a non-object body was accepted")
+        except ValueError as exc:
+            assert "not a JSON object" in str(exc)
+        old_cap = _proxymod._MAX_AGENT_RESPONSE_BYTES
+        _proxymod._MAX_AGENT_RESPONSE_BYTES = 5
+        try:
+            try:
+                FirewallProxy._forward_sync(base + "/", b"{}")
+                raise AssertionError("an oversize response was accepted")
+            except ValueError as exc:
+                assert "exceeds" in str(exc)
+        finally:
+            _proxymod._MAX_AGENT_RESPONSE_BYTES = old_cap
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
 
 def test_proxy_controls() -> None:
     asyncio.run(_run())
 
 
+def test_response_id_claim_or_mask() -> None:
+    """Agent-named response id: claimed when unowned, masked when owned by another."""
+    async def run() -> None:
+        app = _app()
+        # bob creates and owns task-shared through the proxy
+        st, p = await _call(app, json.dumps(_send("hello", id="task-shared")).encode(),
+                            headers=[(b"x-authenticated-caller", b"bob")])
+        assert st == 200 and "result" in p, p
+        # A hostile/buggy agent answers alice naming bob's task id, with a body.
+        app.proxy._forward_sync = lambda target, raw: {
+            "jsonrpc": "2.0", "id": json.loads(raw).get("id"),
+            "result": {"id": "task-shared", "secret": "owned-by-bob"}}
+        req = _send("hello", id="task-alice")
+        resp = await app.proxy.handle(req, "alice")
+        assert resp.get("error", {}).get("code") == -32601, resp
+        assert "secret" not in json.dumps(resp), resp
+        # The collision did not transfer or drop bob's ownership.
+        assert "result" in await app.proxy.handle(_send("hi", id="task-shared"), "bob")
+        # An unowned response id is claimed for the caller.
+        app.proxy._forward_sync = lambda target, raw: {
+            "jsonrpc": "2.0", "id": json.loads(raw).get("id"),
+            "result": {"id": "task-fresh"}}
+        resp = await app.proxy.handle(_send("hello", id="task-alice2"), "alice")
+        assert resp.get("result", {}).get("id") == "task-fresh", resp
+        assert app.proxy.tasks.check("task-fresh", "alice") is True
+
+    asyncio.run(run())
+
+
+def test_owner_only_ttl_refresh() -> None:
+    """A non-owner cannot claim or refresh; the owner re-claiming extends TTL."""
+    from algovoi_waf.tenancy import TaskStore
+
+    s = TaskStore()
+    assert s.claim("task-x", "alice", ttl=60) is True
+    assert s.claim("task-x", "bob", ttl=60) is False        # never steals or refreshes
+    assert s.check("task-x", "alice") is True
+    assert s.check("task-x", "bob") is False
+    # Owner refresh: a 0.4 s entry re-claimed at 0.2 s with a 5 s TTL is still
+    # owned past the original 0.4 s deadline (generous margins for loaded CI).
+    assert s.claim("task-y", "alice", ttl=0.4) is True
+    time.sleep(0.2)
+    assert s.claim("task-y", "alice", ttl=5) is True
+    time.sleep(0.3)
+    assert s.check("task-y", "alice") is True
+    # Once the TTL lapses the id is unowned and claimable again.
+    assert s.claim("task-z", "alice", ttl=0.1) is True
+    time.sleep(0.15)
+    assert s.check("task-z", "alice") is False
+    assert s.claim("task-z", "bob", ttl=60) is True
+
+
 if __name__ == "__main__":
     test_proxy_controls()
+    test_response_id_claim_or_mask()
+    test_owner_only_ttl_refresh()
     print("test_proxy_controls OK")

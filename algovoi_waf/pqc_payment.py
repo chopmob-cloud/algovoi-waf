@@ -291,7 +291,13 @@ def check_payment_pqc(
     unserialisable reference raising ``TypeError`` / ``ValueError``) are
     converted to a ``valid: False`` result with a reason.
     """
-    base_result = check_payment(message, ref_field=ref_field, now=now)
+    try:
+        base_result = check_payment(message, ref_field=ref_field, now=now)
+    except Exception as exc:  # noqa: BLE001 - documented fail-closed contract
+        # A malformed message (or a pathological one, e.g. deep nesting) must
+        # never raise out of a function documented as "fails closed: never
+        # raises"; convert it to an invalid result with the exception type.
+        return {"valid": False, "error": f"payment validation failed: {type(exc).__name__}"}
 
     if not base_result.ok:
         return {"valid": False, "code": base_result.code, "error": base_result.reason}

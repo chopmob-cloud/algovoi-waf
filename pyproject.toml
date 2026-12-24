@@ -6,16 +6,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "algovoi-waf"
-version = "0.4.1"
+version = "0.5.0"
 description = "Semantic WAF for agentic / e-commerce payments — fail-closed A2A JSON-RPC gate, OWASP-mapped"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
-# Hard runtime dependency: algovoi_waf/__init__.py imports pqc_decision, which
-# imports cryptography at module level (InvalidSignature + ML-DSA-65 path).
-# Floor 49 matches the documented PQCUnavailableError guidance in pqc_profile.py.
-dependencies = ["cryptography>=49"]
+# cryptography is imported at package import time (pqc_decision imports
+# cryptography.exceptions, pqc_profile/keys use Ed25519 and, when the build
+# has them, ML-DSA-65 / ML-KEM-768).  Without it `import algovoi_waf` fails.
+dependencies = ["cryptography>=45"]
 authors = [{ name = "AlgoVoi" }]
 keywords = [
     "waf", "a2a", "x402", "agentic-payments", "prompt-injection",
@@ -35,6 +35,12 @@ classifiers = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 substrate = ["algovoi-substrate>=0.5.1"]
+# The PQC layer (pqc_profile / pqc_decision / pqc_payment / keys) imports
+# cryptography's ML-DSA-65 / ML-KEM-768 API, which needs cryptography>=50, and
+# pqc_decision.encode() imports cbor2.  Its certificate and KEM-binding helpers
+# (bubble_pki, kem_binding, sign_binding) come from the algovoi-bubble
+# distribution, installed separately from its release wheel.
+pqc = ["cryptography>=50", "cbor2>=5"]
 
 [project.urls]
 Homepage = "https://algovoi.com"

@@ -28,21 +28,46 @@ ENV = dict(os.environ, PYTHONPATH=str(ROOT / "waf") + os.pathsep + str(ROOT / "b
 MUTATIONS = [
     {
         "id": "D1-i10-gate",
-        "old": b"    _require_pqc_available()\n\n    # Hash the message",
-        "new": b"    pass  # MUT-D1: I10 gate disabled\n\n    # Hash the message",
+        "old": b"    _require_pqc_available()\n\n    if profile.signing_key_ed25519 is None or profile.signing_key_ml_dsa is None:",
+        "new": b"    pass  # MUT-D1: I10 gate disabled\n\n    if profile.signing_key_ed25519 is None or profile.signing_key_ml_dsa is None:",
         "test": "TestPQCUnavailable::test_sign_decision_raises_when_pqc_unavailable",
     },
     {
         "id": "D2-ed25519-verify",
-        "old": b"            classical_pk.verify(self.classical_sig, payload)\n        except (InvalidSignature, Exception):\n            return False",
-        "new": b"            pass  # MUT-D2: Ed25519 verification disabled\n        except (InvalidSignature, Exception):\n            return False",
+        "old": b"            classical_pk.verify(self.classical_sig, payload)\n        except (InvalidSignature, ValueError, TypeError):\n            return False",
+        "new": b"            pass  # MUT-D2: Ed25519 verification disabled\n        except (InvalidSignature, ValueError, TypeError):\n            return False",
         "test": "TestGateDecision::test_ed25519_signature_is_verified",
     },
     {
         "id": "D3-mldsa-verify",
-        "old": b"            pqc_pk.verify(self.pqc_sig, payload)\n        except (InvalidSignature, Exception):\n            return False",
-        "new": b"            pass  # MUT-D3: ML-DSA-65 verification disabled\n        except (InvalidSignature, Exception):\n            return False",
+        "old": b"            pqc_pk.verify(self.pqc_sig, payload)\n        except (InvalidSignature, ValueError, TypeError):\n            return False",
+        "new": b"            pass  # MUT-D3: ML-DSA-65 verification disabled\n        except (InvalidSignature, ValueError, TypeError):\n            return False",
         "test": "TestGateDecision::test_mldsa_signature_is_verified",
+    },
+    {
+        # Claude full review 2026-12-14 finding 1: decision/reject_code/caller/
+        # method/habitat/timestamp were not signed.  The mutant unbinds the
+        # fields digest; the covering test relabels a deny receipt to allow.
+        "id": "D4-fields-unbound",
+        "old": b'    canon = json.dumps(fields_doc, sort_keys=True, separators=(",", ":"),\n                       ensure_ascii=True).encode("ascii")',
+        "new": b'    canon = b"{}"  # MUT-D4: decision fields unbound from the signature',
+        "test": "TestGateDecision::test_relabelled_receipt_does_not_verify",
+    },
+    {
+        # Finding 9: a single-key profile constructed, then AttributeError in
+        # sign_decision.  The mutant lets a half-keyed profile reach the
+        # missing half instead of refusing it as PQCUnavailableError.
+        "id": "D5-single-key-signs",
+        "old": b"    if profile.signing_key_ed25519 is None or profile.signing_key_ml_dsa is None:\n        raise PQCUnavailableError(",
+        "new": b"    if False:  # MUT-D5: single-key profile may sign a 'hybrid' receipt\n        raise PQCUnavailableError(",
+        "test": "TestGateDecision::test_single_key_profile_cannot_sign_hybrid_receipt",
+    },
+    {
+        # Finding 9: verify() swallowed PQCUnavailableError into False.
+        "id": "D6-verify-swallows-i10",
+        "old": b'        _require_pqc_available()\n        mldsa = _get_mldsa()\n        if mldsa is None:\n            raise PQCUnavailableError("ML-DSA-65 not available")',
+        "new": b'        pass  # MUT-D6: verify() no longer refuses an unavailable ML-DSA toolchain\n        mldsa = _get_mldsa()\n        if mldsa is None:\n            return False',
+        "test": "TestGateDecision::test_verify_raises_when_pqc_unavailable",
     },
 ]
 

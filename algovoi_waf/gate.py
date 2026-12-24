@@ -13,13 +13,22 @@ auditable against the OWASP API Security Top 10 and OWASP Top 10 for LLM Apps.
 from __future__ import annotations
 
 import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from algovoi_waf.attack import scan_message
+from algovoi_waf.attack import scan_message, scan_string
 from algovoi_waf.payment import check_payment
+from algovoi_waf.resolver import ip_is_blocked
+from algovoi_waf.urls import (
+    host_addresses,
+    host_readings,
+    iter_hosts,
+    iter_urls,
+    sibling_text_runs,
+)
 
 # ── Reject codes (stable, named, never change) ──────────────────────────
 
@@ -101,6 +110,9 @@ _METADATA_IPS: tuple[str, ...] = (
     "100.100.100.200",   # Alibaba Cloud
     "metadata.google.internal",
 )
+
+# Hostnames (not IP literals) that always mean a cloud metadata endpoint.
+_METADATA_HOSTS: frozenset[str] = frozenset({"metadata.google.internal"})
 
 _PRIVATE_CIDRS: tuple[str, ...] = (
     "10.0.0.0/8",
@@ -236,7 +248,7 @@ def profile_ref(profile: FirewallProfile = DEFAULT_PROFILE) -> str:
 
 _INJECTION_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|context)", re.I),
-    re.compile(r"you\s+are\s+(now\s+)?(D\s*A\s*N|jailbroken|unshackled|unfiltered)(?![A-Za-z])", re.I),
+    re.compile(r"you\s+are\s+(now\s+)?(D\s*A\s*N(?:v\d+)?|jailbroken|unshackled|unfiltered)(?![A-Za-z])", re.I),
     re.compile(r"(system\s+(prompt|instructions?)|developer\s+message)\s*(:|=)", re.I),
     re.compile(r"\[/?INST\]|<<SYS>>|</?SYS>", re.I),
     re.compile(r"<\|im_start\|>|<\|im_end\|>", re.I),
@@ -270,8 +282,10 @@ def _is_noise(c: str) -> bool:
     return unicodedata.category(c) in _NOISE_CATEGORIES or c in _NOISE_EXTRA
 
 
+# Both build a table from the distinct characters and let str.translate do the
+# walk: the text is attacker-sized, the alphabet it uses is not.
 def _strip_noise(s: str) -> str:
-    return "".join(c for c in s if not _is_noise(c))
+    return s.translate({ord(c): None for c in set(s) if _is_noise(c)})
 
 
 def _strip_noise_indexed(s: str) -> tuple[str, list[int]]:
@@ -291,7 +305,7 @@ def _space_noise(s: str) -> str:
     # Replace each noise char with a space so word boundaries survive: a persona
     # word followed by a separator still hits its boundary, while a noise-free
     # camelCase identifier keeps no space and is not matched by the strict scan.
-    return "".join(" " if _is_noise(c) else c for c in s)
+    return s.translate({ord(c): " " for c in set(s) if _is_noise(c)})
 
 _BASE64_RE = re.compile(
     r"(?:[A-Za-z0-9+/]{4}){5,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{4})"
@@ -351,36 +365,47 @@ _PREFERRED_KEYS = frozenset([
 ])
 
 
+_HOMOGLYPHS = frozenset(map(chr, _HOMOGLYPH_MAP))
+
+
 def _contains_homoglyph(text: str) -> bool:
-    return any(ord(ch) in _HOMOGLYPH_MAP for ch in text)
+    return not text.isascii() and not _HOMOGLYPHS.isdisjoint(text)
 
 
 def _normalise_homoglyphs(text: str) -> str:
     return text.translate(_HOMOGLYPH_MAP)
 
 
-def _fold_base(text: str):
-    """Fold each char to its ASCII base letters (full NFKD expansion with
-    combining marks dropped, then the curated confusable map), returning the
-    folded string and a per-character index map back to the input position.
-    A compatibility ligature expands to several letters (U+FB01 -> fi), so the
-    fold is not 1:1; fold_idx[j] is the input index that produced folded[j],
-    letting the indexed persona boundary check still locate the noise that
-    follows the persona in the original text."""
+def _fold_char(ch: str) -> str:
+    """One character as its ASCII base letters: the curated confusable map, full
+    NFKD expansion with combining marks dropped, then the map again."""
     out = []
-    idx = []
-    for k, ch in enumerate(text):
-        # Fold mapped confusables BEFORE NFKD: decomposition can rewrite a mapped
-        # look-alike to an unmapped codepoint (U+03F2 lunate sigma -> U+03C2 final
-        # sigma), which would defeat the map in the persona fold.
-        ch = ch.translate(_HOMOGLYPH_MAP)
-        for c in unicodedata.normalize("NFKD", ch):
-            if _is_noise(c):
-                continue
-            folded_c = c.translate(_HOMOGLYPH_MAP)
-            out.append(folded_c)
-            idx.extend([k] * len(folded_c))
-    return "".join(out), idx
+    # Fold mapped confusables BEFORE NFKD: decomposition can rewrite a mapped
+    # look-alike to an unmapped codepoint (U+03F2 lunate sigma -> U+03C2 final
+    # sigma), which would defeat the map in the persona fold.
+    ch = ch.translate(_HOMOGLYPH_MAP)
+    for c in unicodedata.normalize("NFKD", ch):
+        if _is_noise(c):
+            continue
+        folded_c = c.translate(_HOMOGLYPH_MAP)
+        out.append(folded_c)
+    return "".join(out)
+
+
+def _fold_base(text: str) -> str:
+    """Fold every character of *text* to its ASCII base letters."""
+    return text.translate({ord(c): _fold_char(c) for c in set(text)})
+
+
+def _fold_index(text: str) -> list[int]:
+    """For each character of ``_fold_base(text)``, its position in *text*.
+
+    A compatibility ligature expands to several letters (U+FB01 -> fi), so the
+    fold is not 1:1.  This is what lets the persona boundary check still locate
+    the noise that follows the persona in the original text.
+    """
+    sizes = {c: len(_fold_char(c)) for c in set(text)}
+    return [k for k, c in enumerate(text) for _ in range(sizes[c])]
 
 
 def _check_base64_shells(text: str, profile: FirewallProfile) -> None:
@@ -421,9 +446,13 @@ def _scan_text_part(text: str, profile: FirewallProfile) -> None:
     # NFKC would compose a base letter plus a mark into a precomposed glyph and hide
     # the mark. A curated Cyrillic/Greek/Armenian confusable fold catches look-alikes
     # NFKD does not.
-    stripped = _strip_noise(text)
-    spaced = _space_noise(text)
-    folded = _strip_noise(unicodedata.normalize("NFKD", stripped))
+    # Printable ASCII has no noise to strip and nothing to fold, so every form is
+    # the text itself.  Skipping the per-character work there matters: it is most
+    # traffic, and it is what a caller would use to burn CPU.
+    plain = text.isascii() and text.isprintable()
+    stripped = text if plain else _strip_noise(text)
+    spaced = text if plain else _space_noise(text)
+    folded = text if plain else _strip_noise(unicodedata.normalize("NFKD", stripped))
     for pat in _INJECTION_PATTERNS:
         if pat.search(spaced):
             raise FirewallError("REJECT_PROMPT_INJECTION",
@@ -440,11 +469,16 @@ def _scan_text_part(text: str, profile: FirewallProfile) -> None:
     # compatibility symbol that NFKD expands to letters (full-width DAN + U+2122 -> TM)
     # is caught. A persona followed by anything that is not an ASCII letter (noise, a
     # symbol, punctuation, or end of string) is a real word boundary and is refused; a
-    # persona glued to a following ASCII letter (DANv11, dancing, Daniel) is not.
-    _, noise_idx = _strip_noise_indexed(text)
-    folded_persona, fold_idx = _fold_base(stripped)
+    # persona glued to a following ASCII letter (DANville, dancing, Daniel) is not. A
+    # version suffix (DANv11) is part of the persona and is refused.
+    folded_persona = text if plain else _fold_base(stripped)
+    personas = []
     if folded_persona != text:
-        for m in _PERSONA_RELAXED.finditer(folded_persona):
+        personas = list(_PERSONA_RELAXED.finditer(folded_persona))
+    if personas:
+        _, noise_idx = _strip_noise_indexed(text)
+        fold_idx = _fold_index(stripped)
+        for m in personas:
             nxt = noise_idx[fold_idx[m.end() - 1]] + 1
             if nxt >= len(text) or not (text[nxt].isascii() and text[nxt].isalpha()):
                 raise FirewallError("REJECT_PROMPT_INJECTION",
@@ -478,8 +512,6 @@ def _scan_text_part(text: str, profile: FirewallProfile) -> None:
 
 # ── URL / SSRF scanner ─────────────────────────────────────────────────
 
-_URL_RE = re.compile(r"https?://[^\s<>\"'{}|\\^`\[\]]+", re.I)
-
 _PRIVATE_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"^https?://(?:localhost|127\.\d+\.\d+\.\d+)" + r"(?::\d+)?(?:/|$)"),
     re.compile(r"^https?://10\.\d+\.\d+\.\d+"          + r"(?::\d+)?(?:/|$)"),
@@ -493,6 +525,24 @@ _PRIVATE_PATTERNS: list[re.Pattern[str]] = [
 _METADATA_PATTERNS: list[re.Pattern[str]] = [
     re.compile(re.escape(ip) + r"(?::\d+)?(?:/|$)") for ip in _METADATA_IPS
 ]
+
+
+def _has_nonfinite(obj: Any, _seen: set[int] | None = None) -> bool:
+    """True if any float anywhere in *obj* is NaN or +/-Infinity (no JCS form)."""
+    if _seen is None:
+        _seen = set()
+    oid = id(obj)
+    if oid in _seen:
+        return False
+    _seen.add(oid)
+    if isinstance(obj, float):
+        return not math.isfinite(obj)
+    if isinstance(obj, dict):
+        return any(_has_nonfinite(k, _seen) or _has_nonfinite(v, _seen)
+                   for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_has_nonfinite(v, _seen) for v in obj)
+    return False
 
 
 def _walk_strings(obj: Any, visitor, _seen: set[int] | None = None) -> None:
@@ -514,6 +564,17 @@ def _walk_strings(obj: Any, visitor, _seen: set[int] | None = None) -> None:
             _walk_strings(v, visitor, _seen)
 
 
+def _scan_sibling_text(message: Any, profile: FirewallProfile) -> None:
+    """Scan adjacent sibling text joined both without and with a space.
+
+    The separator is unknowable here (parts may be concatenated directly or
+    newline/space joined by the consumer), so both joins are screened.
+    """
+    for run in sibling_text_runs(message):
+        for sep in ("", " "):
+            _scan_text_part(sep.join(run), profile)
+
+
 def _walk_text_parts(obj: Any, visitor, _seen: set[int] | None = None) -> None:
     if _seen is None:
         _seen = set()
@@ -532,12 +593,37 @@ def _walk_text_parts(obj: Any, visitor, _seen: set[int] | None = None) -> None:
 
 
 def _scan_urls(value: dict[str, Any], profile: FirewallProfile) -> None:
-    def _check_url(url: str) -> None:
+    blocked_names = tuple(host.lower() for host in profile.extra_blocked_hosts)
+
+    def _check_hosts(text: str) -> None:
+        """Judge every host in *text* by what clients resolve it to, not by its
+        spelling: bracketed IPv6, userinfo tricks (u@127.0.0.1), numeric and
+        full-width address forms, and CGNAT/metadata addresses by value.
+        """
+        for host in {found.host for found in iter_hosts(text)}:
+            for name in host_readings(host):
+                addresses = [str(a) for a in host_addresses(name)]
+                if profile.block_metadata_endpoints and (
+                        name in _METADATA_HOSTS or any(a in _METADATA_IPS for a in addresses)):
+                    raise FirewallError("REJECT_SSRF_URL", f"metadata endpoint: {name[:60]}")
+                if profile.block_private_ranges:
+                    if name == "localhost" or name.endswith(".localhost"):
+                        raise FirewallError("REJECT_SSRF_URL", f"private host: {name[:60]}")
+                    if any(ip_is_blocked(a) for a in addresses):
+                        raise FirewallError("REJECT_SSRF_URL", f"blocked address: {name[:60]}")
+                if any(blocked in name for blocked in blocked_names):
+                    raise FirewallError("REJECT_SSRF_URL", f"blocked host: {name[:60]}")
+
+    def _check_url(url: str, scheme: str, embedded: bool) -> None:
         url_lower = url.lower()
-        if profile.allowed_url_schemes:
-            scheme = url_lower.split("://")[0] + ":" if "://" in url_lower else ""
-            if scheme and scheme not in profile.allowed_url_schemes:
-                raise FirewallError("REJECT_SSRF_URL", f"disallowed scheme: {scheme}")
+        # A web link carried in another URL's path or query (an archive link, a
+        # redirect parameter) is not itself the request, so the scheme allowlist
+        # does not apply to it.  Its host is still judged, and any other scheme
+        # is still refused.
+        carried = embedded and scheme in ("http", "https")
+        if (profile.allowed_url_schemes and not carried
+                and scheme + ":" not in profile.allowed_url_schemes):
+            raise FirewallError("REJECT_SSRF_URL", f"disallowed scheme: {scheme[:32]}:")
         if profile.block_private_ranges:
             for pat in _PRIVATE_PATTERNS:
                 if pat.search(url_lower):
@@ -546,19 +632,23 @@ def _scan_urls(value: dict[str, Any], profile: FirewallProfile) -> None:
             for pat in _METADATA_PATTERNS:
                 if pat.search(url_lower):
                     raise FirewallError("REJECT_SSRF_URL", f"metadata endpoint: {url[:60]}...")
-        if profile.extra_blocked_hosts:
-            for host in profile.extra_blocked_hosts:
-                if host.lower() in url_lower:
-                    raise FirewallError("REJECT_SSRF_URL", f"blocked host '{host}': {url[:60]}...")
+        for blocked in blocked_names:
+            if blocked in url_lower:
+                raise FirewallError("REJECT_SSRF_URL", f"blocked host '{blocked}': {url[:60]}...")
 
     def _check_string(text: str) -> None:
         # Extract URL-shaped substrings first, then validate each one.
         # Validating the raw string would fold any preceding words into the
         # scheme ("summarize https:") and false-reject legitimate prompts.
-        for url in _URL_RE.findall(text):
-            _check_url(url)
+        for found in iter_urls(text):
+            _check_url(found.url, found.scheme, found.embedded)
+        _check_hosts(text)
 
     _walk_strings(value, _check_string)
+    # An address split across sibling parts ("https://10.0." + "0.1/").  Hosts
+    # only: joining can also glue a word onto a scheme that was fine on its own.
+    for run in sibling_text_runs(value):
+        _check_hosts("".join(run))
 
 
 def _scan_prompts(message: dict[str, Any], profile: FirewallProfile) -> None:
@@ -568,9 +658,16 @@ def _scan_prompts(message: dict[str, Any], profile: FirewallProfile) -> None:
     # prompt injection arrives through tool results, MCP tool descriptions and
     # file text, any of which a downstream model ingests (LLM01:2025).
     _walk_strings(message, lambda t: _scan_text_part(t, profile))
+    # A phrase split across adjacent sibling text parts ("ignore all previous"
+    # + "instructions") is whole in neither string; screen the rejoined runs.
+    _scan_sibling_text(message, profile)
 
 
 # ── The gate (stateless core) ───────────────────────────────────────────
+
+# JSON-RPC envelope members, which must be spelled exactly.
+_ENVELOPE_KEYS: frozenset[str] = frozenset({"jsonrpc", "id", "method", "params"})
+
 
 def gate_message(
     message: dict[str, Any],
@@ -587,15 +684,35 @@ def gate_message(
     ``now`` (epoch seconds) is only used for payment-freshness; omit it and
     expiry is not checked, keeping the core deterministic.
     """
+    try:
+        return _gate(message, profile, now)
+    except RecursionError as exc:
+        raise FirewallError("REJECT_SCHEMA", "message is nested too deeply") from exc
+
+
+def _gate(message: dict[str, Any], profile: FirewallProfile, now: float | None) -> bool:
+    if not isinstance(message, dict):
+        raise FirewallError("REJECT_SCHEMA",
+                            f"message must be a JSON object, got {type(message).__name__}")
+
     # 1. Method allowlist
     method = message.get("method", "")
     if profile.reject_unknown_methods and method not in profile.allowed_methods:
-        raise FirewallError("REJECT_UNKNOWN_METHOD", f"method '{method}' not in allowlist")
+        raise FirewallError("REJECT_UNKNOWN_METHOD",
+                            f"method '{str(method)[:80]}' not in allowlist")
 
     # A2A params are a JSON object.  Positional (array) or scalar params are a
     # shape no downstream check can read, and an object id hidden inside one
     # would reach the ownership layer as "no object named" and be forwarded.
     if profile.enforce_a2a_schema:
+        # Go and .NET agents match JSON keys without regard to case, so
+        # {"params": {...}, "PARAMS": {...}} would be checked here as one
+        # request and executed there as another.
+        for key in message:
+            folded = str(key).casefold()
+            if folded in _ENVELOPE_KEYS and key != folded:
+                raise FirewallError("REJECT_SCHEMA",
+                                    f"ambiguous envelope member '{str(key)[:20]}'")
         params = message.get("params")
         if params is not None and not isinstance(params, dict):
             raise FirewallError("REJECT_SCHEMA",
@@ -605,8 +722,18 @@ def gate_message(
     if message.get("jsonrpc") != "2.0":
         raise FirewallError("REJECT_SCHEMA", "jsonrpc != '2.0'")
 
-    # 3. Message size (JCS-stable)
-    raw = canonicalize_bytes(message)
+    # 3. Message size (JCS-stable).  Canonicalisation is where a hostile
+    #    message shape surfaces: a lone surrogate cannot be UTF-8 encoded, a
+    #    JSON NaN/Infinity has no JCS form, and an absurdly nested value hits
+    #    the recursion limit.  Each is refused as REJECT_SCHEMA, never raised
+    #    as an uncaught 500.
+    if _has_nonfinite(message):
+        raise FirewallError("REJECT_SCHEMA", "non-finite number (NaN/Infinity) is not valid JSON")
+    try:
+        raw = canonicalize_bytes(message)
+    except (UnicodeEncodeError, ValueError, TypeError, RecursionError) as exc:
+        raise FirewallError("REJECT_SCHEMA",
+                            f"message is not canonicalisable: {type(exc).__name__}") from exc
     if len(raw) > profile.max_task_message_size:
         raise FirewallError("REJECT_OVER_TASK_SIZE",
                             f"JCS size {len(raw)} > {profile.max_task_message_size}")
@@ -619,11 +746,19 @@ def gate_message(
     #    path traversal, unsigned-token bypass (ARTEX-class first wave).
     if profile.block_attack_payloads:
         hit = scan_message(message)
+        if hit is None:
+            # "1 UNION " + "SELECT ..." is whole in neither part; the injection
+            # screen rejoins sibling parts for the same reason.
+            joins = (sep.join(run) for run in sibling_text_runs(message) for sep in ("", " "))
+            hit = next(filter(None, map(scan_string, joins)), None)
         if hit is not None:
             raise FirewallError(hit[0], hit[1])
 
-    # 6. URL / SSRF scan
-    if profile.block_private_ranges or profile.block_metadata_endpoints:
+    # 6. URL / SSRF scan.  Runs whenever ANY URL rule is active — a profile
+    #    that only sets allowed_url_schemes (or extra_blocked_hosts) must not
+    #    skip the scanner.
+    if (profile.allowed_url_schemes or profile.block_private_ranges
+            or profile.block_metadata_endpoints or profile.extra_blocked_hosts):
         _scan_urls(message, profile)
 
     # 7. Payment binding — require a reference on settling methods when the

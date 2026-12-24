@@ -38,7 +38,7 @@ class TaskStore:
         for tid in expired:
             del self._data[tid]
 
-    def register(self, task_id: str, caller: str, ttl: int | None = None) -> None:
+    def register(self, task_id: str, caller: str, ttl: float | None = None) -> None:
         """Record that *caller* owns *task_id*.
 
         If the task_id already exists its TTL is extended (re-registration).
@@ -70,7 +70,7 @@ class TaskStore:
                 return False
             return owner == caller
 
-    def claim(self, task_id: str, caller: str, ttl: int | None = None) -> bool:
+    def claim(self, task_id: str, caller: str, ttl: float | None = None) -> bool:
         """Register *task_id* to *caller* only if nobody owns it yet.
 
         Returns True when *caller* owns it afterwards — either because the

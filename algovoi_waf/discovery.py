@@ -19,7 +19,7 @@ from algovoi_waf.gate import (
     profile_ref,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.5.0"
 
 # The canonicalisation rule profile_ref is computed under (RFC 8785 / JCS).
 # Pinned so a consumer knows exactly how to recompute the content address.

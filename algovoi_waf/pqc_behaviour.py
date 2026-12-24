@@ -82,8 +82,12 @@ class PQCActorRiskTracker(ActorRiskTracker):
         """
         _require_pqc_available()
 
-        # Require valid cert for any observation that could escalate
+        # Require valid cert for any observation that could escalate.
+        # The observation is STILL recorded in the base tracker before the
+        # refusal: otherwise an actor could dodge the burst/enumeration/ratio
+        # counters simply by omitting its certificate.
         if rejected and actor_cert is None:
+            super().observe(actor, method, rejected=rejected, code=code, now=now)
             return (
                 "REJECT_AUTH_BYPASS",
                 "pqc-identity-required-for-rejected-request",

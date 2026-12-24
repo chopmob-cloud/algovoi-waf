@@ -28,7 +28,7 @@ ENV = dict(os.environ, PYTHONPATH=str(ROOT / "waf") + os.pathsep + str(ROOT / "b
 MUTATIONS = [
     {
         "id": "P1-decision-detection",
-        "old": b"        # Determine if the decision was allow or deny\n        decision = \"error\" not in response\n        reject_code = response.get(\"error\", {}).get(\"code\") if not decision else None",
+        "old": b"        # Determine if the decision was allow or deny\n        decision = \"error\" not in response\n        reject_code = _reject_code_of(response) if not decision else None",
         "new": b"        # Determine if the decision was allow or deny\n        decision = True  # MUT-P1: always allow\n        reject_code = None  # MUT-P1: no reject code",
         "test": "TestTransparentFirewallProxy::test_proxy_makes_decision_and_encodes_receipt",
     },
@@ -43,6 +43,12 @@ MUTATIONS = [
         "old": b"            # Encode receipt for SCITT registration\n            cert_digest = receipt.cert_digest()\n            cert_bytes = receipt.encode()",
         "new": b"            # Encode receipt for SCITT registration\n            cert_digest = b\"\"  # MUT-P3: empty digest\n            cert_bytes = b\"\"  # MUT-P3: empty bytes",
         "test": "TestTransparentFirewallProxy::test_proxy_makes_decision_and_encodes_receipt",
+    },
+    {
+        "id": "P4-required-recording",
+        "old": b"            if task is not None and self._profile.require_transparency:",
+        "new": b"            if False:  # MUT-P4: never wait for a required recording",
+        "test": "TestTransparentFirewallProxy::test_failed_recording_withholds_the_reply_only_when_required",
     },
 ]
 

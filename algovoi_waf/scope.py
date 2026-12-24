@@ -12,7 +12,7 @@ deploy: a refusal must not tell the caller which of "not yours" and "does not
 exist" is true.  Both produce the same response, so the enforcement cannot be
 turned back into the enumeration oracle it exists to close.
 
-Three rules, applied in order:
+Four rules, applied in order:
 
 1. **Every allowed method is classified.**  Each method in
    ``profile.allowed_methods`` must appear in :data:`OBJECT_BEARING` (it can
@@ -26,6 +26,11 @@ Three rules, applied in order:
 3. **A mandatory object id must be present.**  Methods that operate on an
    existing object are refused when the id is missing, rather than forwarded
    for the agent to interpret.
+4. **One request names one object.**  The firewall does not know which field the
+   agent reads, so every field that can carry a task id is read here, in any
+   letter case, and they must all agree.  ``{"id": mine, "taskId": yours}`` is
+   refused: checking only the first field would authorise an object the agent
+   never touches.  Tasks listed in ``referenceTaskIds`` must each be owned too.
 
 Ownership of objects the firewall did not see created cannot be proved, so the
 store is authoritative and its emptiness is a refusal, not an assumption of
@@ -33,7 +38,7 @@ innocence.  A firewall that restarts therefore refuses continuations until the
 tasks are re-registered through ``tasks/send`` — the fail-closed direction, the
 same one the tenancy store already documents.
 
-A fourth rule covers the one case where a legitimate client and a takeover
+A fifth rule covers the one case where a legitimate client and a takeover
 attempt are the same request: a client that assigns its own task id sends an id
 the store has never seen.  ``profile.object_scope_unknown_ids`` decides it, and
 defaults to ``"deny"`` — the request is refused, because an unknown id on a
@@ -49,7 +54,7 @@ method never adopts.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from algovoi_waf.gate import FirewallProfile
 
@@ -73,6 +78,19 @@ OBJECT_BEARING: dict[str, tuple[str, ...]] = {
     "tasks/sendSubscribe": ("task.id", "id", "taskId"),
 }
 
+# Every place an A2A task id can appear in params, whatever the method documents:
+# current and older field names, the SDK's snake_case population names, and the
+# id a message carries.  Written in key-folded form (see _fold_key), because Go
+# and .NET agents match JSON keys without regard to case.
+_ID_PATHS: tuple[str, ...] = (
+    "id", "taskid",
+    "task.id", "task.taskid",
+    "message.taskid", "task.message.taskid",
+)
+_REFERENCE_PATHS: tuple[str, ...] = (
+    "message.referencetaskids", "task.message.referencetaskids",
+)
+
 # Methods for which the object id is mandatory: absent means the request is
 # malformed or is probing the shape of the API, and either way it is refused.
 MANDATORY: frozenset[str] = frozenset({
@@ -95,6 +113,7 @@ class ScopeDecision:
 
     ``reason`` is for the log, never for the client: it names the case that
     fired (``owned``, ``adopted``, ``foreign-or-absent``, ``object-id-missing``,
+    ``object-id-conflict``, ``object-id-unreadable``, ``reference-foreign``,
     ``params-shape``, ``create``, ``object-free``, ``unclassified``,
     ``store-error``).
     """
@@ -112,6 +131,24 @@ def _dig(params: Any, path: str) -> Any:
             return None
         node = node.get(part)
     return node
+
+
+def _fold_key(key: Any) -> str:
+    """Key as a lenient agent matches it: no case, no underscores."""
+    return key.replace("_", "").casefold() if isinstance(key, str) else ""
+
+
+def _values_at(params: Any, path: str) -> Iterator[Any]:
+    """Yield every value a lenient agent could read at key-folded *path*."""
+    head, _, rest = path.partition(".")
+    if not isinstance(params, Mapping):
+        return
+    for key, value in params.items():
+        if _fold_key(key) == head:
+            if rest:
+                yield from _values_at(value, rest)
+            else:
+                yield value
 
 
 class ObjectScope:
@@ -194,11 +231,35 @@ class ObjectScope:
         if not isinstance(params, Mapping):
             return ScopeDecision(False, None, "params-shape")
 
-        object_id = self.object_id(method, params)
-        if object_id is None:
+        # Read every field the agent might take the id from.  A value that is
+        # present but not a string is refused rather than skipped: an agent may
+        # still coerce it into an id this layer never checked.
+        documented = self.object_id(method, params)
+        named = [] if documented is None else [documented]
+        if method in OBJECT_BEARING:
+            for path in _ID_PATHS:
+                for value in _values_at(params, path):
+                    if value is None or value == "":
+                        continue
+                    if not isinstance(value, str):
+                        return ScopeDecision(False, None, "object-id-unreadable")
+                    named.append(value)
+            for path in _REFERENCE_PATHS:
+                for listed in _values_at(params, path):
+                    refused = self._check_references(caller, listed)
+                    if refused is not None:
+                        return refused
+        if len(set(named)) > 1:
+            return ScopeDecision(False, None, "object-id-conflict")
+
+        if documented is None:
+            # An id only under a spelling the protocol does not define is not the
+            # id a mandatory method needs, even when the caller owns it.
             if method in self._mandatory:
                 return ScopeDecision(False, None, "object-id-missing")
-            return ScopeDecision(True, None, "create")
+            if not named:
+                return ScopeDecision(True, None, "create")
+        object_id = named[0]
 
         try:
             owned = self._store.check(object_id, caller)
@@ -222,3 +283,22 @@ class ObjectScope:
                 return ScopeDecision(False, object_id, "store-error")
 
         return ScopeDecision(False, object_id, "foreign-or-absent")
+
+    def _check_references(self, caller: str, listed: Any) -> ScopeDecision | None:
+        """Refuse unless *caller* owns every task in a ``referenceTaskIds`` list.
+
+        A reference pulls that task's content into the agent's context, so it is
+        a read of the task.  References never adopt: they name existing work.
+        """
+        if listed is None:
+            return None
+        if not isinstance(listed, (list, tuple)) or not all(isinstance(t, str) for t in listed):
+            return ScopeDecision(False, None, "object-id-unreadable")
+        for task_id in listed:
+            try:
+                owned = self._store.check(task_id, caller)
+            except Exception:      # noqa: BLE001 — an authorisation check fails closed
+                return ScopeDecision(False, task_id, "store-error")
+            if not owned:
+                return ScopeDecision(False, task_id, "reference-foreign")
+        return None

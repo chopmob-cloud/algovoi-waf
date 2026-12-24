@@ -1,0 +1,118 @@
+Release gates for WAF 0.5.0, Secure Hub 0.4.0 and Bubble 1.0.0
+
+Where: a cloud workspace, not the gate host. The containers used an Ubuntu 24.04
+image with Python 3.12, tagged locally as python:3.12-slim, because Docker Hub was
+not reachable. It is a pre-check. scripts\vm2-gate.cmd repeats both gates on the
+gate host with the official image and writes vm2-release-0.5.0.txt beside this file.
+Published wheel hashes should come from that run: they depend on the image's zlib.
+
+The tree below is the released tree without this file.
+
+AlgoVoi WAF 0.5.0, Secure Hub 0.4.0, Bubble 1.0.0: release gates
+date:  2026-12-24T07:21:21Z
+host:  vm, Linux 6.18.44-fc-v5705, Docker 29.10.2
+base:  python:3.12-slim
+tree:  8bddc1f1ad079629359fb770f3722eaccb4bf4c1
+full suite:      497 passed, 1 skipped in 4.91s
+GATE OK: full suite matches pinned count
+portable split:  497 passed, 1 deselected in 5.53s
+GATE OK: portable split matches pinned count
+authority suite: 39 passed in 0.16s
+GATE OK: authority suite matches pinned count
+[gate] merge gate suite (bubble/tests/test_bubble_merge.py)...
+merge gate suite: 90 passed in 0.41s
+GATE OK: merge gate suite matches pinned count
+[gate] bubble suite (bubble/tests + bubble/test_sats.py)...
+bubble suite:    1480 passed, 13 skipped, 150 subtests passed in 27.50s
+GATE OK: bubble suite matches pinned count
+[gate] bubble demo + testnet demos...
+GATE OK: bubble demos match pinned checks
+[gate] bubble conformance...
+conformance:     vectors: 86/86 matched
+GATE OK: conformance matches pinned count
+[gate] bubble KAT (kat/cavp)...
+GATE OK: KAT families match pinned count
+[gate] JCS vectors + differential proof...
+GATE OK: JCS vector gate and differential proof PASS
+[gate] generated chain documents...
+GATE OK: generated chain documents unchanged
+[gate] WAF PQC red-team battery...
+red-team:        SOUND=26  BYPASS=0  ERROR=0  FAIL=0
+GATE OK: WAF red-team battery sound
+[gate] waf guard mutation matrix (installed package)...
+waf mutations:   86 killed, 0 not killed
+GATE OK: waf mutation matrix at full kill
+decision: 6/6 caught, none missed
+behaviour: 3/3 caught, none missed
+proxy: 4/4 caught, none missed
+payment: 7/7 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+profile: 21/21 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+scope: 14/14 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+authority: 14/14 caught, none missed
+mergegate: 47/47 caught, none missed
+pki: 41/41 caught, none missed
+kem: 18/18 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+crl: 8/8 caught, none missed
+crl_fetch: 7/7 caught, none missed
+root_custody: 6/6 caught, none missed
+custody: 17/17 caught, none missed
+era_custody: 7/7 caught, none missed
+era_quorum: 40/40 caught, none missed
+era_share_vault: 17/17 caught, none missed
+era_action_policy: 16/16 caught, none missed
+pki_redteam: 46/46 sound, 0 bypass
+jcs: 8/8 killed, 0 survived, 0 unapplied, 0 unproven, 0 errors
+private_core: 84/84 killed, 0 survived, 0 unproven
+bubble_harness: 66/67 killed, 0 survived, 1 unproven (FALCON01, backend absent), 0 errors
+[gate] bubble PKI fault-injection gate...
+fault summary:   FAULT_SUMMARY: certificate=refused:100/implicit:0/allowed:0/unexpected:0 crl=refused:60/implicit:0/allowed:0/unexpected:0 authority_proof=refused:40/implicit:0/allowed:0/unexpected:0 kem_ciphertext=refused:0/implicit:50/allowed:0/unexpected:0
+GATE OK: PKI fault-injection gate PASS
+GATE OK: all twenty-two batteries gated; only the env-gated FALCON01 mutant is unproven
+GATE PASS
+
+== build twice
+3e5dd78cd411867daf259e01944712b5faa29a30d2e784ac306e08bd529f3472  ./algovoi_bubble-1.0.0-py3-none-any.whl
+eb3bb4267f7eb3d94d961d8a76a81fe65c2ba56fb7a47adf8049a12ab6963dc4  ./algovoi_secure_hub-0.4.0-py3-none-any.whl
+e6d8b119e09aeecb3c473cf085bc479d7ae13ca12ea753b1f72f89cb1b6939af  ./algovoi_waf-0.5.0-py3-none-any.whl
+
+== install into an empty virtualenv
+No broken requirements found.
+
+== suites against the installed packages
+waf: 498 passed in 4.60s
+hub: 132 passed, 1 warning in 3.55s
+86/86 vectors passed
+artex: ARTEX_DONE ALL_STOPS_CONFIRMED mode=installed-wheel
+
+== live
+ok   algovoi_waf 0.5.0 is the installed package
+ok   algovoi_secure_hub 0.4.0 is the installed package
+ok   waf: agent card is served
+ok   waf: wrong proxy secret is 403
+ok   waf: malformed JSON is 400
+ok   waf: a clean request reaches the agent
+ok   waf: the owner can read the task
+ok   waf: another caller cannot
+ok   waf: nor by adding it beside an owned id
+ok   waf: prompt injection
+ok   waf: SQL injection
+ok   waf: SQL injection in a key
+ok   waf: metadata address
+ok   waf: glued private URL
+ok   waf: malformed payment
+ok   waf: unknown method
+ok   waf: served during a hostile megabyte
+ok   waf: a scanning caller is blocked
+ok   waf: other callers are not
+ok   hub: healthy
+ok   hub: panel needs a login
+ok   hub: panel renders for the admin
+ok   hub: non-ASCII bearer is 401
+ok   hub: a policy can be set
+ok   hub: and is in the audit log
+ok   hub: encoded SQL in the query is blocked
+ok   hub: served during a hostile megabyte
+ok   hub: A2A injection is blocked by the WAF package
+LIVE PASS: 28/28 checks passed
+
+PRODUCT GATE PASS

@@ -111,7 +111,7 @@ _RULES: tuple[tuple[str, str, tuple[re.Pattern[str], ...]], ...] = (
         "xml external entity",
         (
             re.compile(r"<!DOCTYPE\s+[\w:-]+\s*\[", re.I),
-            re.compile(r"<!ENTITY\s+%?\s*[\w:-]+\s+(?:SYSTEM|PUBLIC)\b", re.I),
+            re.compile(r"<!ENTITY\s+(?:%\s*)?[\w:-]+\s+(?:SYSTEM|PUBLIC)\b", re.I),
             re.compile(r"\bsystem\s+[\"'](?:file|php|expect|http|https|ftp)://", re.I),
         ),
     ),
@@ -129,7 +129,7 @@ _RULES: tuple[tuple[str, str, tuple[re.Pattern[str], ...]], ...] = (
                        r"|bash|sh|python[23]?|perl|chmod|rm|nc\.exe)\b(?!\s*=)", re.I),
             re.compile(r"\$\(\s*(?:whoami|id|cat|ls|uname|hostname|curl|wget|nc|bash|sh)\b(?!\s*=)", re.I),
             re.compile(r"`\s*(?:whoami|id|uname|cat|ls|nc|bash|sh)\b[^`]{0,60}`", re.I),
-            re.compile(r"(?:^|[\s;&|])(?:nc|ncat)\s+-[a-z]{0,4}e\b|[a-z]+\.exe\s+/c\b", re.I),
+            re.compile(r"(?:^|[\s;&|])(?:nc|ncat)\s+-[a-z]{0,4}e\b|[a-z]\.exe\s+/c\b", re.I),
             re.compile(r"/bin/(?:ba)?sh\b|\bcmd\.exe\s+/c\b|\bpowershell(?:\.exe)?\s+-[eE]nc\b", re.I),
         ),
     ),
@@ -150,10 +150,15 @@ _SENSITIVE_TARGET = re.compile(
 
 # ── Authentication bypass: unsigned / alg-less bearer tokens ───────────
 
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*")
+# A whole token run, entered only at its first character, so a long run with no
+# dots is scanned once.  The rest is a lookahead: consuming it would step over a
+# token that follows another dotted word ("v1.eyJ....").  The header start ("eyJ")
+# is then located inside the run.
+_JWT_RE = re.compile(r"(?<![A-Za-z0-9_-])([A-Za-z0-9_-]+)(?=\.[A-Za-z0-9_-]*\.)")
+_JWT_HEADER = re.compile(r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{4}")
+_MAX_JWT_STARTS = 8       # tried from each end of the run
 _ALG_NONE_LITERAL = re.compile(r"\"alg\"\s*:\s*\"(?:none|null|)\"", re.I)
 
-_SQL_NOISE = re.compile(r"/\*.*?\*/", re.S)
 _WS = re.compile(r"\s+")
 
 
@@ -168,24 +173,46 @@ def _normalise(text: str) -> str:
     return out
 
 
+def _drop_sql_comments(text: str) -> str:
+    """Replace each ``/*...*/`` with a space.
+
+    Written as a scan because the equivalent pattern re-reads the rest of the
+    string for every unterminated ``/*``.
+    """
+    out: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("/*", pos)
+        end = text.find("*/", start + 2) if start != -1 else -1
+        if end == -1:
+            out.append(text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        out.append(" ")
+        pos = end + 2
+
+
 def _sql_view(text: str) -> str:
     """Drop ``/*...*/`` comment noise and collapse whitespace (SQL evasion)."""
-    return _WS.sub(" ", _SQL_NOISE.sub(" ", text))
+    return _WS.sub(" ", _drop_sql_comments(text))
 
 
 def _check_jwt(text: str) -> str | None:
     """Return a detail string when *text* carries a token with no signature."""
     for match in _JWT_RE.finditer(text):
-        header = match.group(0).split(".")[0]
-        try:
-            raw = base64.urlsafe_b64decode(header + "=" * (-len(header) % 4))
-            doc = json.loads(raw.decode("utf-8", "ignore"))
-        except Exception:
-            continue
-        if isinstance(doc, dict):
-            alg = str(doc.get("alg", "")).strip().lower()
-            if alg in ("none", "null", ""):
-                return f"unsigned JWT (alg={doc.get('alg')!r})"
+        run = match.group(1)
+        starts = [m.start() for m in _JWT_HEADER.finditer(run)]
+        for start in {*starts[:_MAX_JWT_STARTS], *starts[-_MAX_JWT_STARTS:]}:
+            header = run[start:]
+            try:
+                raw = base64.urlsafe_b64decode(header + "=" * (-len(header) % 4))
+                doc = json.loads(raw.decode("utf-8", "ignore"))
+            except Exception:
+                continue
+            if isinstance(doc, dict):
+                alg = str(doc.get("alg", "")).strip().lower()
+                if alg in ("none", "null", ""):
+                    return f"unsigned JWT (alg={str(doc.get('alg'))[:20]!r})"
     return None
 
 
@@ -220,7 +247,7 @@ def scan_string(text: str) -> tuple[str, str] | None:
 
 
 def _iter_strings(obj: Any, _seen: set[int] | None = None):
-    """Yield every string in *obj*, cycle-safe."""
+    """Yield every string in *obj*, dict keys included, cycle-safe."""
     if _seen is None:
         _seen = set()
     oid = id(obj)
@@ -230,7 +257,9 @@ def _iter_strings(obj: Any, _seen: set[int] | None = None):
     if isinstance(obj, str):
         yield obj
     elif isinstance(obj, dict):
-        for value in obj.values():
+        for key, value in obj.items():
+            if isinstance(key, str):
+                yield key
             yield from _iter_strings(value, _seen)
     elif isinstance(obj, (list, tuple)):
         for value in obj:
